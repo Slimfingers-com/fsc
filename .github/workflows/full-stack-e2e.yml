@@ -215,16 +215,21 @@ jobs:
           test "$backend_uid" != "0"
           test "$frontend_uid" != "0"
 
-      - name: Verify public Story cache survives short backend outage
+      - name: Verify public homepage and Story caches survive short backend outage
         run: |
           set -euo pipefail
           compose=(docker compose --env-file .env -f infrastructure/docker/docker-compose.yml)
           public_url='http://127.0.0.1:8080/stories?sort=newest&min_sources=2'
+          homepage_url='http://127.0.0.1:8080/'
 
-          # Warm the only explicitly revalidated anonymous German Story list.
+          # Warm both anonymous German public listings before the outage.
           curl --fail --silent --show-error --max-time 15 \
             "$public_url" --output /tmp/fsc-stories-warm.html
           grep -Fq 'id="story-sort"' /tmp/fsc-stories-warm.html
+          curl --fail --silent --show-error --max-time 15 \
+            "$homepage_url" --output /tmp/fsc-home-warm.html
+          grep -Fq 'id="home-title"' /tmp/fsc-home-warm.html
+          ! grep -Fq 'id="home-news-unavailable"' /tmp/fsc-home-warm.html
 
           backend_stopped=0
           restore_backend() {
@@ -249,6 +254,11 @@ jobs:
             "$public_url" --output /tmp/fsc-stories-cached.html
           grep -Fq 'id="story-sort"' /tmp/fsc-stories-cached.html
           grep -Fq 'id="story-sources"' /tmp/fsc-stories-cached.html
+
+          curl --fail --silent --show-error --max-time 15 \
+            "$homepage_url" --output /tmp/fsc-home-cached.html
+          grep -Fq 'id="home-title"' /tmp/fsc-home-cached.html
+          ! grep -Fq 'id="home-news-unavailable"' /tmp/fsc-home-cached.html
 
           restore_backend
           backend_stopped=0
