@@ -86,6 +86,14 @@ class UptimeMonitorTests(unittest.TestCase):
         self.assertEqual(sleeps, [3, 6])
         self.assertIn("::error", outputs[-1])
 
+    def test_degraded_homepage_is_not_healthy_even_with_rendered_hero(self) -> None:
+        html = HOME.replace(
+            b"</body>",
+            b'<div id="home-news-unavailable">Meldungen aktuell nicht verfuegbar.</div></body>',
+        )
+        with self.assertRaisesRegex(PageCheckError, "latest news feed degraded"):
+            check_html(PAGES[0], html)
+
     def test_not_confused_by_a_marker_in_an_embedded_script(self) -> None:
         with self.assertRaisesRegex(PageCheckError, "rendered h1"):
             check_html(PAGES[0], b'<html lang="de"><script>const text = "home-title";</script><form role="search"></form></html>')
