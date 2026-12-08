@@ -57,6 +57,10 @@ def check_html(page: Page, html: bytes) -> None:
     for tag, key, value in page.landmarks:
         if (tag, key, value) not in parser.tags:
             raise PageCheckError(f"rendered {tag}[{key}={value}] missing")
+    # The homepage may render a usable shell if the latest news API fails.
+    # This is still a real service degradation, not a fully healthy page.
+    if page.path == "/" and ("div", "id", "home-news-unavailable") in parser.tags:
+        raise PageCheckError("homepage latest news feed degraded")
 
 
 def fetch_html(url: str) -> bytes:

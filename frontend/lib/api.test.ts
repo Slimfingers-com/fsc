@@ -50,6 +50,37 @@ describe("server API client", () => {
     expect(urls.every((url) => url.searchParams.get("language") === "de")).toBe(true);
     expect(urls[1].searchParams.get("min_sources")).toBe("2");
   });
+  it("caches only the unfiltered first-page newest German news", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({
+        items: [], total: 0, page: 1, page_size: 20, pages: 0,
+      }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await searchArticles({ sort: "newest", page: 1 });
+    const cachedUrl = new URL(String(fetchMock.mock.calls[0][0]));
+    const cachedInit = fetchMock.mock.calls[0][1];
+    expect(cachedUrl.pathname).toBe("/search");
+    expect(cachedUrl.searchParams.get("language")).toBe("de");
+    expect(cachedUrl.searchParams.get("q")).toBeNull();
+    expect(cachedInit.next).toEqual({ revalidate: 60 });
+    expect(cachedInit.cache).toBeUndefined();
+    expect(new Headers(cachedInit.headers).has("X-Request-ID")).toBe(false);
+
+    await searchArticles({ sort: "newest", page: 2 });
+    await searchArticles({ sort: "oldest", page: 1 });
+    await searchArticles({ q: "Berlin", sort: "newest", page: 1 });
+    for (const call of fetchMock.mock.calls.slice(1)) {
+      const init = call[1];
+      expect(init.cache).toBe("no-store");
+      expect(init.next).toBeUndefined();
+      expect(new Headers(init.headers).get("X-Request-ID")).toMatch(
+        /^[0-9a-f-]{36}$/,
+      );
+    }
+  });
+
   it("caches only the anonymous default German story list", async () => {
     const fetchMock = vi.fn().mockImplementation(async () =>
       new Response(JSON.stringify({

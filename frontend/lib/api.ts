@@ -81,7 +81,7 @@ async function request<T>(
     response = await fetch(
       `${API_URL}${path}${suffix}`,
       {
-        // Only a narrowly scoped, anonymous, German listing is cached.
+        // Cache only explicitly opted-in, anonymous, public German listings.
         ...(options.publicRevalidateSeconds === undefined
           ? { cache: "no-store" as const }
           : { next: { revalidate: options.publicRevalidateSeconds } }),
@@ -218,9 +218,18 @@ export async function searchArticles(
     "page",
     options.page ?? 1,
   );
+  // The unfiltered first-page news feed is common to all homepage visits.
+  // Cache only this anonymous German newest-first cohort for 60 seconds;
+  // keyword searches, other sorts and later pages must stay live.
+  const defaultPublicNews = (
+    !options.q?.trim()
+    && (options.sort ?? "relevance") === "newest"
+    && (options.page ?? 1) === 1
+  );
   return request<Page<SearchHit>>(
     "/search",
     params,
+    defaultPublicNews ? { publicRevalidateSeconds: 60 } : {},
   );
 }
 
