@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Pagination } from "@/components/pagination";
-import { searchArticles } from "@/lib/api";
+import { loadHomeNews } from "@/lib/home-news";
 import { loadFeaturedStories } from "@/lib/featured-stories";
 import {
   allowedSearchParam,
@@ -34,7 +34,7 @@ export default async function HomePage({ searchParams }: Props) {
   // Featured stories are not displayed for searches or later result pages.
   // Avoid an expensive, otherwise-unused second backend query on those routes.
   const [result, stories] = await Promise.all([
-    searchArticles({ q, sort, page }),
+    loadHomeNews({ q, sort, page }),
     loadFeaturedStories(!q && page === 1),
   ]);
 
@@ -82,7 +82,7 @@ export default async function HomePage({ searchParams }: Props) {
           <div>
             <p className="eyebrow">WEITERE MELDUNGEN</p>
             <h2 id="news-heading">{q ? "Suchergebnisse" : "Die neuesten Berichte"}</h2>
-            <p className="section-description">{q ? result.total + " Treffer für „" + q + "“" : "Deutschsprachige Originalmeldungen, mit Links zu den Quellen."}</p>
+            <p className="section-description">{q ? (result?.total ?? 0) + " Treffer für „" + q + "“" : "Deutschsprachige Originalmeldungen, mit Links zu den Quellen."}</p>
           </div>
           <div className="sort-actions">
             <form method="get" action="/">
@@ -99,7 +99,13 @@ export default async function HomePage({ searchParams }: Props) {
         </div>
 
         <div className="news-list">
-          {result.items.map((hit) => {
+          {result === null ? (
+            <div className="empty" id="home-news-unavailable" role="status">
+              Die neuesten Meldungen sind vorübergehend nicht verfügbar.
+              Die Ereignisse und fertigen Analysen bleiben über die Navigation erreichbar.
+            </div>
+          ) : null}
+          {result?.items.map((hit) => {
             const externalUrl = safeExternalUrl(hit.url);
             return (
               <article className="news-item" key={hit.document_id}>
@@ -113,9 +119,9 @@ export default async function HomePage({ searchParams }: Props) {
               </article>
             );
           })}
-          {result.items.length === 0 ? <div className="empty">Keine deutschsprachigen Treffer gefunden. Versuche einen anderen Suchbegriff.</div> : null}
+          {result && result.items.length === 0 ? <div className="empty">Keine deutschsprachigen Treffer gefunden. Versuche einen anderen Suchbegriff.</div> : null}
         </div>
-        <Pagination page={result.page} pages={result.pages} pathname="/" searchParams={{ q, sort }} />
+        {result ? <Pagination page={result.page} pages={result.pages} pathname="/" searchParams={{ q, sort }} /> : null}
       </section>
     </>
   );
