@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import exists, select
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from app.enums.confirmation_role import ConfirmationRole
 from app.models.coverage import StoryCoverageSummary
 from app.models.story import Story, StoryArticle
 from app.services.story_analysis import StoryAnalysisService
+from app.services.editorial_provenance import unresolved_source_dependencies
 
 
 MIN_INDEPENDENT_MEDIA = 5
@@ -41,6 +42,7 @@ class OriginalReport(StrictModel):
     url: str
     confirmation_role: str
     independence_key: str
+    dependency_warnings: list[str] = Field(default_factory=list)
 
 
 class OriginalClaim(StrictModel):
@@ -164,6 +166,7 @@ def load_editorial_input(
     coverage = service.coverage_service
     resolver = coverage._independence_resolver(snapshot)
     keys = coverage._article_independence_keys(snapshot, resolver)
+    warnings = unresolved_source_dependencies(db, snapshot.source_rows, keys)
     reports = {}
     for row in snapshot.source_rows:
         article, source = row.article, row.source
@@ -176,6 +179,7 @@ def load_editorial_input(
             url=article.link,
             confirmation_role=coverage._enum_value(article.confirmation_role),
             independence_key=keys[article.id],
+            dependency_warnings=warnings.get(article.id, []),
         )
     holders: dict[str, set[str]] = {}
     for attribution in snapshot.consensus_snapshot.perspectives:
@@ -218,6 +222,7 @@ def cited_media_counts(
     reports = [report for report in source.reports
                if report.article_id in article_ids
                and report.confirmation_role == ConfirmationRole.EDITORIAL.value
+               and not report.dependency_warnings
                and _valid_url(report.url)]
     # The same original URL can occur in multiple feeds. Do not inflate
     # independence if conflicting family IDs refer to the identical report.
@@ -298,6 +303,10 @@ def evaluate_draft(
         reasons.append("unknown_citation")
     if len(supports) < MIN_PERSPECTIVES:
         reasons.append("insufficient_distinct_perspectives")
+    cited_articles = {claim_by_id[cid].article_id for cid in cited if cid in claim_by_id}
+    if any(report.dependency_warnings for report in source.reports
+           if report.article_id in cited_articles):
+        reasons.append("unresolved_source_dependency")
     media, reports = cited_media_counts(source, cited)
     if media < MIN_INDEPENDENT_MEDIA:
         reasons.append("insufficient_independent_media")

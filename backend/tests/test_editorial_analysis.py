@@ -237,3 +237,14 @@ def test_retrieval_signal_counts_independent_editorial_families_not_wire_copies(
     source.claims[1].text = "Die Regierung unterstützt das Vorhaben."
     source.reports[1].confirmation_role = "primary"
     assert candidate_signal_score(source) == (1, 1, 2)
+
+
+def test_uncertain_provenance_cannot_inflate_counts_or_pass_publication():
+    source, draft = fixture()
+    source.reports[0].dependency_warnings = ["unresolved_agency:associated-press"]
+    decision = evaluate_draft(source, draft, trusted_review_digest=review_digest(source, draft))
+    assert not decision.eligible
+    assert "unresolved_source_dependency" in decision.reasons
+    assert decision.original_reports == 7
+    # Another article in the same family still exists; do not overcollapse it.
+    assert decision.independent_media == 5
