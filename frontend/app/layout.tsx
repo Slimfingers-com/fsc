@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { editorialPublicEnabled } from "@/lib/editorial-public-mode";
+
 import "./globals.css";
 import "./editorial-preview.css";
 
@@ -10,6 +12,7 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const editorial = editorialPublicEnabled();
   return (
     <html lang="de">
       <body>
@@ -17,18 +20,18 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <div className="shell nav">
             <Link className="brand" href="/">
               <span className="brand-mark">FSC</span>
-              <span className="brand-text">Nachrichten im Vergleich</span>
+              <span className="brand-text">{editorial ? "Debatten verstehen" : "Nachrichten im Vergleich"}</span>
             </Link>
             <nav className="nav-links" aria-label="Hauptnavigation">
               <Link href="/">Startseite</Link>
-              <Link href="/stories">Ereignisse</Link>
-              <Link href="/analysen">Fertige Analysen</Link>
+              {!editorial && <Link href="/stories">Ereignisse</Link>}
+              <Link href="/analysen">{editorial ? "Debatten" : "Fertige Analysen"}</Link>
             </nav>
           </div>
         </header>
         <main className="shell">{children}</main>
         <footer className="shell footer">
-          FSC · Deutschsprachige Nachrichten im Vergleich. Aussagen und Quellen transparent einordnen – ohne Wahrheits- oder Glaubwürdigkeitsurteile.
+          {editorial ? "FSC · Internationale Originalquellen, deutsche Analysen. Positionen transparent einordnen – ohne Wahrheits- oder Glaubwürdigkeitsurteile." : "FSC · Deutschsprachige Nachrichten im Vergleich. Aussagen und Quellen transparent einordnen – ohne Wahrheits- oder Glaubwürdigkeitsurteile."}
         </footer>
       </body>
     </html>

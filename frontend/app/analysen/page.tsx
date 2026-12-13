@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { editorialPublicEnabled } from "@/lib/editorial-public-mode";
+import { EditorialHub } from "@/components/editorial-hub";
 import Link from "next/link";
 import { listReadyAnalyses } from "@/lib/api";
 import { formatDate } from "@/lib/format";
@@ -12,6 +14,7 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function AnalysenPage() {
+  if (editorialPublicEnabled()) return <EditorialHub />;
   const stories = await listReadyAnalyses(6);
 
   return (

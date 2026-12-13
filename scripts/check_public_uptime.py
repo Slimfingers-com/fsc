@@ -24,11 +24,14 @@ class Page:
     name: str
     path: str
     landmarks: tuple[tuple[str, str, str], ...]
+    editorial_landmarks: tuple[tuple[str, str, str], ...] = ()
 
 
 PAGES = (
-    Page("Startseite", "/", (("h1", "id", "home-title"), ("form", "role", "search"))),
-    Page("Ereignisse", "/stories", (("select", "id", "story-sort"), ("select", "id", "story-sources"))),
+    Page("Startseite", "/", (("h1", "id", "home-title"), ("form", "role", "search")),
+         (("section", "id", "editorial-public-home"), ("section", "id", "editorial-index"))),
+    Page("Ereignisse", "/stories", (("select", "id", "story-sort"), ("select", "id", "story-sources")),
+         (("section", "id", "editorial-index"),)),
 )
 
 
@@ -54,9 +57,15 @@ def check_html(page: Page, html: bytes) -> None:
     parser.feed(html.decode("utf-8", "replace"))
     if ("html", "lang", "de") not in parser.tags:
         raise PageCheckError("German HTML document missing")
-    for tag, key, value in page.landmarks:
-        if (tag, key, value) not in parser.tags:
-            raise PageCheckError(f"rendered {tag}[{key}={value}] missing")
+    editorial = bool(page.editorial_landmarks) and all(
+        item in parser.tags for item in page.editorial_landmarks
+    )
+    if not editorial:
+        for tag, key, value in page.landmarks:
+            if (tag, key, value) not in parser.tags:
+                raise PageCheckError(f"rendered {tag}[{key}={value}] missing")
+    if editorial and ("div", "id", "editorial-unavailable") in parser.tags:
+        raise PageCheckError("editorial publication list degraded")
     # The homepage may render a usable shell if the latest news API fails.
     # This is still a real service degradation, not a fully healthy page.
     if page.path == "/" and ("div", "id", "home-news-unavailable") in parser.tags:

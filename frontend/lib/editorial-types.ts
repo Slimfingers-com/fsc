@@ -69,3 +69,23 @@ export type EditorialDetail = EditorialSummary & {
     };
   };
 };
+
+
+export type PublicEditorialSummary = {
+  generation_id: string;
+  story_id: string;
+  title: string;
+  excerpt: string;
+  authorized_at: string;
+  independent_media: number;
+  original_reports: number;
+  perspectives: number;
+  countries: string[];
+  languages: string[];
+};
+
+export type PublicEditorialList = { items: PublicEditorialSummary[]; incomplete: boolean };
+export type PublicEditorialDetail = PublicEditorialSummary & {
+  draft: EditorialDraft;
+  source: { reports: OriginalReport[]; claims: OriginalClaim[] };
+};

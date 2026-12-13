@@ -1,4 +1,5 @@
 import { cache } from "react";
+import type { PublicEditorialDetail, PublicEditorialList } from "./editorial-types";
 
 import type {
   Page,
@@ -313,3 +314,18 @@ export async function listReadyAnalyses(
   set(params, "limit", limit);
   return request<ReadyAnalysisSummary[]>("/analyses/ready", params);
 }
+
+
+// No public cache opt-in: authorization and source freshness must be current.
+export async function listPublicEditorialGenerations(): Promise<PublicEditorialList> {
+  return request<PublicEditorialList>("/editorial/generations", new URLSearchParams({ limit: "8" }));
+}
+
+export const getPublicEditorialGeneration = cache(async (id: string): Promise<PublicEditorialDetail | null> => {
+  try {
+    return await request<PublicEditorialDetail>(`/editorial/generations/${encodeURIComponent(id)}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+});

@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { editorialPublicEnabled } from "@/lib/editorial-public-mode";
+
 import { Pagination } from "@/components/pagination";
 import { listStories } from "@/lib/api";
 import {
@@ -23,6 +26,7 @@ type Props = {
 };
 
 export default async function StoriesPage({ searchParams }: Props) {
+  if (editorialPublicEnabled()) redirect("/analysen");
   const raw = await searchParams;
   const sort = allowedSearchParam(raw.sort, ["newest", "oldest", "largest"], "newest");
   const page = positivePage(cleanSearchParam(raw.page));
