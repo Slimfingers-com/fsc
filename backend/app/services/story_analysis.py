@@ -217,6 +217,16 @@ class StoryAnalysisService:
         *,
         story_id: UUID,
     ) -> StoryAnalysisRead | None:
+        current = self.load_with_snapshot(db, story_id=story_id)
+        return current[0] if current is not None else None
+
+    def load_with_snapshot(
+        self,
+        db: Session,
+        *,
+        story_id: UUID,
+    ) -> tuple[StoryAnalysisRead, CoverageSnapshot] | None:
+        """Return the response and its generation-checked source context."""
         snapshot = (
             self.coverage_service
             .load_snapshot(
@@ -676,4 +686,4 @@ class StoryAnalysisService:
         ):
             return None
 
-        return response
+        return response, fresh_snapshot
