@@ -322,6 +322,38 @@ jobs:
           docker logs fsc-nginx --tail 35
           exit 1
 
+      - name: Verify editorial-only mode in disposable CI stack
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file .env -f infrastructure/docker/docker-compose.yml)
+          code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/editorial/generations)"
+          test "$code" = 404
+          printf '\nEDITORIAL_PUBLICATION_ENABLED=true\n' >> .env
+          "${compose[@]}" up -d --no-deps --no-build --force-recreate backend frontend
+          ready=0
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8000/health/ready >/dev/null \
+              && curl -fsS --max-time 10 http://127.0.0.1:8080/analysen -o /tmp/editorial-index.html \
+              && grep -Fq 'id="editorial-index"' /tmp/editorial-index.html \
+              && ! grep -Fq 'id="editorial-unavailable"' /tmp/editorial-index.html; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          curl -fsS --max-time 15 http://127.0.0.1:8000/editorial/generations > /tmp/editorial-list.json
+          python3 -c 'import json; d=json.load(open("/tmp/editorial-list.json")); assert d["items"] == [] and d["incomplete"] is False'
+          curl -fsS --max-time 15 http://127.0.0.1:8080/ -o /tmp/editorial-home.html
+          grep -Fq 'id="editorial-public-home"' /tmp/editorial-home.html
+          ! grep -Fq 'role="search"' /tmp/editorial-home.html
+          ! grep -Fq 'id="editorial-unavailable"' /tmp/editorial-home.html
+          for path in /stories /stories/00000000-0000-4000-8000-000000000001 /stories/00000000-0000-4000-8000-000000000001/analysis; do
+            curl -fsSL --max-time 15 "http://127.0.0.1:8080$path" -o /tmp/editorial-redirect.html
+            ! grep -Fq 'id="story-sort"' /tmp/editorial-redirect.html
+            grep -Eq 'id="editorial-index"|NEXT_REDIRECT.*\/analysen' /tmp/editorial-redirect.html
+          done
+
       - name: Show stack state
         if: always()
         run: docker compose --env-file .env -f infrastructure/docker/docker-compose.yml ps
