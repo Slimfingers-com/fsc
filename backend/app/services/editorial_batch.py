@@ -6,6 +6,9 @@ without an open database transaction. Every result is checked against the
 current integrated input again before storage.
 """
 from datetime import UTC, datetime
+import time
+
+import httpx
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -16,7 +19,8 @@ from app.services.editorial_analysis import (
     _digest, candidate_ids, cited_media_counts, evaluate_draft, load_editorial_input,
 )
 from app.services.editorial_budget import (
-    DAILY_CALL_LIMIT, MAX_CALLS_PER_RUN, calls_reserved_today, finish_call, reserve_call,
+    DAILY_CALL_LIMIT, MAX_CALLS_PER_RUN, MIN_REQUEST_INTERVAL_SECONDS,
+    calls_reserved_today, finish_call, next_reservation_at, reserve_call,
 )
 from app.services.editorial_review import REVIEW_VERSION, assess_shadow
 from app.services.editorial_shadow import generate_shadow, select_prompt_input
@@ -56,6 +60,7 @@ def _identity(stage, story_id, digest, model, version):
 def run_batch(
     session_factory, service, *, execute=False, max_calls=2, scan_limit=8,
     api_key="", model="", base_url="https://api.openai.com/v1",
+    clock=None, sleep=time.sleep,
 ) -> dict:
     if not 1 <= max_calls <= MAX_CALLS_PER_RUN or not 1 <= scan_limit <= 20:
         raise ValueError("editorial batch bounds exceeded")
@@ -63,7 +68,7 @@ def run_batch(
         raise ValueError("editorial provider configuration missing")
     events = []
     used = 0
-    now = lambda: datetime.now(UTC)
+    now = clock or (lambda: datetime.now(UTC))
     with session_factory() as db:
         db.execute(text("SET LOCAL statement_timeout = '20s'"))
         ids = candidate_ids(db, limit=scan_limit)
@@ -76,22 +81,42 @@ def run_batch(
         nonlocal used
         if used >= max_calls:
             return None, "run_budget_exhausted"
-        with session_factory.begin() as db:
-            db.execute(text("SET LOCAL statement_timeout = '10s'"))
-            result = reserve_call(
-                db, story_id=story_id, stage=stage,
-                key_digest=_identity(stage, story_id, digest, model, version),
-                model=model, now=now(), generation_id=generation_id,
-            )
-        if result[0] is not None:
-            used += 1
+        # At most one bounded wait for the next reservation window. Never
+        # wait with a transaction/advisory lock held and never retry a paid
+        # provider request. Concurrent invocations share the same ledger.
+        for attempt in range(2):
+            with session_factory.begin() as db:
+                db.execute(text("SET LOCAL statement_timeout = '10s'"))
+                result = reserve_call(
+                    db, story_id=story_id, stage=stage,
+                    key_digest=_identity(stage, story_id, digest, model, version),
+                    model=model, now=now(), generation_id=generation_id,
+                )
+                allowed_at = next_reservation_at(db) if result[1] == "rate_window" else None
+            if result[0] is not None:
+                used += 1
+                return result
+            if attempt == 0 and allowed_at is not None:
+                delay = (allowed_at - now()).total_seconds()
+                if 0 < delay <= MIN_REQUEST_INTERVAL_SECONDS:
+                    sleep(delay + 0.05)
+                    continue
+            return result
         return result
+
+    def error_code(exc):
+        if isinstance(exc, httpx.HTTPStatusError):
+            return f"HTTP_{exc.response.status_code}"
+        return type(exc).__name__[:100]
+
+    def provider_failure(exc):
+        return isinstance(exc, (httpx.HTTPStatusError, httpx.RequestError))
 
     def complete_failure(attempt_id, exc, usage):
         with session_factory.begin() as db:
             db.execute(text("SET LOCAL statement_timeout = '10s'"))
             finish_call(db, attempt_id, status="failed", now=now(),
-                        error_code=type(exc).__name__[:100], usage=usage)
+                        error_code=error_code(exc), usage=usage)
 
     for story_id in ids:
         if execute and used >= max_calls:
@@ -116,7 +141,7 @@ def run_batch(
                 attempt_id, reason = reserve(story_id, "generate", digest, GENERATION_VERSION)
                 if attempt_id is None:
                     event(story_id, reason, stage="generate")
-                    if reason == "daily_budget_exhausted":
+                    if reason in {"daily_budget_exhausted", "rate_window", "budget_busy"}:
                         break
                     continue
                 usage = {}
@@ -141,7 +166,10 @@ def run_batch(
                     current = fresh
                 except Exception as exc:
                     complete_failure(attempt_id, exc, usage)
-                    event(story_id, "generation_failed", error=type(exc).__name__)
+                    event(story_id, "generation_failed", error=error_code(exc))
+                    if provider_failure(exc):
+                        event(story_id, "batch_stopped_on_provider_failure")
+                        break
                     continue
 
             if not generation_is_current(row, current):
@@ -165,7 +193,7 @@ def run_batch(
                                          REVIEW_VERSION, generation_id)
             if attempt_id is None:
                 event(story_id, reason, stage="review")
-                if reason == "daily_budget_exhausted":
+                if reason in {"daily_budget_exhausted", "rate_window", "budget_busy"}:
                     break
                 continue
             usage = {}
@@ -188,7 +216,10 @@ def run_batch(
                           advisory_passed=assessment.passed)
             except Exception as exc:
                 complete_failure(attempt_id, exc, usage)
-                event(story_id, "review_failed", error=type(exc).__name__)
+                event(story_id, "review_failed", error=error_code(exc))
+                if provider_failure(exc):
+                    event(story_id, "batch_stopped_on_provider_failure")
+                    break
         except Exception as exc:
             event(story_id, "candidate_failed", error=type(exc).__name__)
 
@@ -197,6 +228,7 @@ def run_batch(
     return {
         "mode": "execute" if execute else "dry-run", "publication_enabled": False,
         "max_calls_per_run": max_calls, "daily_call_limit": DAILY_CALL_LIMIT,
+        "min_request_interval_seconds": MIN_REQUEST_INTERVAL_SECONDS,
         "reserved_by_run": used, "daily_reserved_before": before,
         "daily_reserved_after": after, "events": events,
     }
