@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -274,6 +275,12 @@ def evaluate_draft(
         if not block.text.strip() or not block.claim_ids:
             reasons.append("uncited_or_empty_section")
         cited.update(block.claim_ids)
+    visible_text = [draft.title, draft.selection_reason, *(block.text for block in blocks)]
+    for perspective in draft.perspectives:
+        visible_text.extend([perspective.actor, perspective.position])
+    if any(re.search(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b",
+                     item, re.IGNORECASE) for item in visible_text):
+        reasons.append("internal_identifier_in_visible_text")
     positions: set[str] = set()
     supports: set[frozenset[str]] = set()
     for perspective in draft.perspectives:

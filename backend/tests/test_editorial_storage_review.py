@@ -114,3 +114,35 @@ def test_selection_rejects_tampered_and_duplicate_originals():
     chosen = deepcopy(source)
     chosen.claims.pop()
     assert not selected_matches_current(chosen, source)
+
+
+def test_internal_ids_are_not_public_text():
+    source, draft = fixture()
+    draft.selection_reason += " 08348428-eff6-4ee2-a0fa-9a1efec9d76d"
+    assert "internal_identifier_in_visible_text" in evaluate_draft(source, draft).reasons
+
+
+def test_explicit_revision_preserves_exact_source_and_never_approves(monkeypatch):
+    from app.services.editorial_revision import revise_shadow
+
+    source, draft = fixture()
+    report = passing_report(draft)
+    report.same_event.verdict = "uncertain"
+    updated = deepcopy(draft)
+    updated.title = "Überarbeitet"
+    requests = []
+
+    def request(data, **kwargs):
+        import json
+        requests.append(json.loads(data))
+        return updated, {"total_tokens": 15}
+
+    monkeypatch.setattr("app.services.editorial_revision._request_draft", request)
+    result, usage = revise_shadow(source, draft, report, api_key="test-key", model="test-model")
+    assert result == updated and usage["total_tokens"] == 15
+    assert len(requests) == 1
+    assert requests[0]["source"] == source.model_dump(mode="json")
+    assert not evaluate_draft(source, result).eligible
+    with pytest.raises(ValueError, match="does not need revision"):
+        revise_shadow(source, draft, passing_report(draft), api_key="test-key", model="test-model")
+    assert len(requests) == 1

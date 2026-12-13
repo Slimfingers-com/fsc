@@ -33,7 +33,10 @@ Ausgewogenheit. Nenne Originalquellen nicht als unabhängig, nur weil sie
 unterschiedliche Namen haben. Primärquellen und Interessenvertretungen sind
 Belege, keine zusätzlichen unabhängigen Medien. Keine Wahrheitsnoten.
 Nutze kurze, verständliche Zusammenfassung und quellenübergreifende Einordnung.
-Codiere keine URLs, sondern referenziere claim_ids. Keine Publikationsfreigabe.
+Keine URLs und keine Claim-UUIDs in sichtbaren Texten; Referenzen ausschließlich
+im Feld claim_ids. selection_reason und title sind kurze reine deutsche Texte.
+Verwende konkrete belegte Sachverhalte statt weiter gefasster Sammelbegriffe.
+Keine Publikationsfreigabe.
 """
 
 
@@ -90,6 +93,18 @@ def generate_shadow(
     media, reports = cited_media_counts(selected, {claim.claim_id for claim in selected.claims})
     if media < MIN_INDEPENDENT_MEDIA or reports < MIN_ORIGINAL_REPORTS:
         raise ValueError("bounded input does not meet minimum independent report coverage")
+    draft, usage = _request_draft(
+        selected.model_dump_json(), system_prompt=SYSTEM_PROMPT, api_key=api_key,
+        model=model, base_url=base_url, timeout_seconds=timeout_seconds,
+        max_output_tokens=max_output_tokens,
+    )
+    return selected, draft, usage
+
+
+def _request_draft(
+    data: str, *, system_prompt: str, api_key: str, model: str, base_url: str,
+    timeout_seconds: float, max_output_tokens: int,
+) -> tuple[EditorialDraft, dict]:
     response = httpx.post(
         f"{base_url.rstrip('/')}/responses",
         headers={"Authorization": f"Bearer {api_key}"},
@@ -98,8 +113,8 @@ def generate_shadow(
             "reasoning": {"effort": "low"},
             "max_output_tokens": max_output_tokens,
             "input": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": selected.model_dump_json()},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": data},
             ],
             "text": {"format": {
                 "type": "json_schema", "name": "editorial_draft", "strict": True,
@@ -124,6 +139,6 @@ def generate_shadow(
         raise ValueError("editorial generation contains no structured output")
     draft = EditorialDraft.model_validate(json.loads("".join(parts)))
     usage = payload.get("usage") or {}
-    return selected, draft, {
+    return draft, {
         key: usage.get(key) for key in ("input_tokens", "output_tokens", "total_tokens")
     }
