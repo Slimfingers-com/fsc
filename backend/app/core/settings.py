@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     entity_topic_retry_base_seconds: float = 30.0
     entity_topic_retry_max_seconds: float = 3600.0
 
+    # The new public editorial path stays closed until an explicit cutover.
+    editorial_publication_enabled: bool = False
+
     semantic_embedding_enabled: bool = False
     semantic_embedding_model: str = "text-embedding-3-small"
     semantic_embedding_dimensions: int | None = None
