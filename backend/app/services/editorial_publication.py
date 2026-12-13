@@ -15,11 +15,15 @@ from app.models.story import Story, StoryArticle
 from app.services.editorial_analysis import (
     EditorialDraft, EditorialInput, PublicationDecision, evaluate_draft, load_editorial_input,
 )
-from app.services.editorial_review import REVIEW_VERSION, ReviewReport, review_passes
+from app.services.editorial_review import REVIEW_VERSION, CHALLENGE_VERSION, ReviewReport, review_passes
 from app.services.editorial_storage import generation_is_current
 
 BOOTSTRAP_POLICY = "bootstrap-operator-v1"
 PUBLIC_RECENT_DAYS = 7
+AUTO_POLICY = "automatic-two-checks-v1"
+AUTO_MIN_MEDIA = 8
+AUTO_MIN_REPORTS = 12
+AUTO_MIN_PERSPECTIVES = 3
 
 
 def recent_story(db: Session, story_id: UUID, *, now: datetime) -> bool:
@@ -38,12 +42,13 @@ def latest_assessment(db: Session, row: EditorialGeneration) -> EditorialAssessm
 
 def assessed_decision(
     db: Session, *, row: EditorialGeneration, assessment: EditorialAssessment | None,
-    current: EditorialInput | None, now: datetime,
+    current: EditorialInput | None, now: datetime, policy: str = BOOTSTRAP_POLICY,
 ) -> PublicationDecision | None:
     if (assessment is None or assessment.deleted_at is not None
             or assessment.generation_id != row.id or not assessment.passed
             or assessment.review_digest != row.draft_digest
-            or assessment.reviewer_version != REVIEW_VERSION):
+            or policy not in (BOOTSTRAP_POLICY, AUTO_POLICY)
+            or assessment.reviewer_version != (CHALLENGE_VERSION if policy == AUTO_POLICY else REVIEW_VERSION)):
         return None
     latest = latest_assessment(db, row)
     if latest is None or latest.id != assessment.id:
@@ -56,12 +61,28 @@ def assessed_decision(
     if not review_passes(draft, report):
         return None
     result = evaluate_draft(source, draft, trusted_review_digest=assessment.review_digest)
-    return result if result.eligible else None
+    if not result.eligible:
+        return None
+    if policy == AUTO_POLICY:
+        primary = db.scalar(select(EditorialAssessment).where(
+            EditorialAssessment.generation_id == row.id,
+            EditorialAssessment.reviewer_version == REVIEW_VERSION,
+            EditorialAssessment.deleted_at.is_(None),
+        ).order_by(EditorialAssessment.created_at.desc(), EditorialAssessment.id.desc()).limit(1))
+        if (primary is None or not primary.passed or primary.review_digest != row.draft_digest
+                or not review_passes(draft, ReviewReport.model_validate(primary.report))
+                or primary.created_at > assessment.created_at
+                or result.independent_media < AUTO_MIN_MEDIA
+                or result.original_reports < AUTO_MIN_REPORTS
+                or result.distinct_perspective_candidates < AUTO_MIN_PERSPECTIVES):
+            return None
+    return result
 
 
 def authorize_release(
     db: Session, *, row: EditorialGeneration, assessment: EditorialAssessment,
     current: EditorialInput, expected_digest: str, reviewer: str, now: datetime,
+    policy: str = BOOTSTRAP_POLICY,
 ) -> EditorialRelease:
     reviewer = reviewer.strip()
     if not reviewer or len(reviewer) > 100 or expected_digest != row.draft_digest:
@@ -71,13 +92,21 @@ def authorize_release(
         Story.id == row.story_id, Story.deleted_at.is_(None),
     ).with_for_update())
     if story_id is None or assessed_decision(
-        db, row=row, assessment=assessment, current=current, now=now,
+        db, row=row, assessment=assessment, current=current, now=now, policy=policy,
     ) is None:
         raise ValueError("generation does not pass the current publication requirements")
     active = db.scalar(select(EditorialRelease).where(
         EditorialRelease.story_id == row.story_id,
         EditorialRelease.deleted_at.is_(None),
     ).with_for_update())
+    if policy == AUTO_POLICY:
+        if active is not None and active.policy_version == BOOTSTRAP_POLICY:
+            raise ValueError("automatic release cannot replace operator authorization")
+        if db.scalar(select(EditorialRelease.id).where(
+            EditorialRelease.generation_id == row.id,
+            EditorialRelease.deleted_at.is_not(None),
+        ).limit(1)) is not None:
+            raise ValueError("revoked generation cannot be automatically reauthorized")
     if active is not None:
         if (active.generation_id == row.id and active.assessment_id == assessment.id
                 and active.review_digest == row.draft_digest):
@@ -86,7 +115,7 @@ def authorize_release(
         db.flush()
     result = EditorialRelease(
         story_id=row.story_id, generation_id=row.id, assessment_id=assessment.id,
-        review_digest=row.draft_digest, policy_version=BOOTSTRAP_POLICY,
+        review_digest=row.draft_digest, policy_version=policy,
         authorized_by=reviewer, authorized_at=now,
     )
     db.add(result)
@@ -108,7 +137,7 @@ def revoke_release(db: Session, *, release_id: UUID, now: datetime) -> bool:
 def current_release(
     db: Session, *, release: EditorialRelease, service, now: datetime,
 ) -> tuple[EditorialGeneration, PublicationDecision] | None:
-    if (release.deleted_at is not None or release.policy_version != BOOTSTRAP_POLICY
+    if (release.deleted_at is not None or release.policy_version not in (BOOTSTRAP_POLICY, AUTO_POLICY)
             or release.authorized_at < now - timedelta(days=PUBLIC_RECENT_DAYS)):
         return None
     row = db.get(EditorialGeneration, release.generation_id)
@@ -117,7 +146,8 @@ def current_release(
             or row.draft_digest != release.review_digest):
         return None
     current = load_editorial_input(db, story_id=row.story_id, service=service)
-    decision = assessed_decision(db, row=row, assessment=assessment, current=current, now=now)
+    decision = assessed_decision(db, row=row, assessment=assessment, current=current, now=now,
+                                 policy=release.policy_version)
     return (row, decision) if decision is not None else None
 
 

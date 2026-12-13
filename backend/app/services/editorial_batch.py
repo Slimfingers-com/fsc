@@ -101,6 +101,8 @@ def run_batch(
         db.execute(text("SET LOCAL statement_timeout = '20s'"))
         ids = candidate_ids(db, limit=scan_limit)
         before = calls_reserved_today(db, now=now())
+    if execute and before >= DAILY_CALL_LIMIT:
+        ids = []
     ids, priority_scores = _prioritize_candidates(session_factory, service, ids)
 
     def event(story_id, status, **extra):

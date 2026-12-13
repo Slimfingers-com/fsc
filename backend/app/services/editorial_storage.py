@@ -85,7 +85,7 @@ def save_generation(
 
 def save_assessment(
     db: Session, *, row: EditorialGeneration, current: EditorialInput,
-    report: ReviewReport, model: str, usage: dict,
+    report: ReviewReport, model: str, usage: dict, challenge: bool = False,
 ) -> EditorialAssessment:
     if not generation_is_current(row, current):
         raise ValueError("cannot assess a stale editorial generation")
@@ -93,7 +93,7 @@ def save_assessment(
     draft = EditorialDraft.model_validate(row.draft)
     if evaluate_draft(source, draft).reasons != ["semantic_review_required"]:
         raise ValueError("structural gate failed")
-    values = assessment_record(source, draft, report, model=model, usage=usage)
+    values = assessment_record(source, draft, report, model=model, usage=usage, challenge=challenge)
     result = EditorialAssessment(generation_id=row.id, **values)
     db.add(result)
     db.flush()
