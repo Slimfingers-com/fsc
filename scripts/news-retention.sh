@@ -23,7 +23,7 @@ if [[ "${1:-}" == "--execute" ]]; then
     echo "RETENTION refused: less than 2 GB free for WAL and temporary data" >&2
     exit 1
   fi
-  timeout --signal=TERM --kill-after=30s 30m docker exec -i fsc-backend python - --execute --days 30 --batch 500 --max-batches 40 --max-seconds 1200 < "$repo_dir/backend/scripts/purge_expired_news.py"
+  timeout --signal=TERM --kill-after=30s 30m docker exec -i fsc-backend python - --execute --days 30 --batch 100 --story-batch 20 --max-batches 200 --max-seconds 1200 < "$repo_dir/backend/scripts/purge_expired_news.py"
 else
   docker exec -i fsc-backend python - --days 30 --batch 500 < "$repo_dir/backend/scripts/purge_expired_news.py"
 fi
