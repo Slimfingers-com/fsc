@@ -88,12 +88,18 @@ def _identity(stage, story_id, digest, model, version):
 def run_batch(
     session_factory, service, *, execute=False, max_calls=2, scan_limit=8,
     api_key="", model="", base_url="https://api.openai.com/v1",
-    clock=None, sleep=time.sleep,
+    clock=None, sleep=time.sleep, automatic_only=False,
 ) -> dict:
     if not 1 <= max_calls <= MAX_CALLS_PER_RUN or not 1 <= scan_limit <= 20:
         raise ValueError("editorial batch bounds exceeded")
     if execute and (not api_key or not model):
         raise ValueError("editorial provider configuration missing")
+    # The automatic pilot has a stricter release threshold. Do not spend
+    # limited calls on inputs that cannot possibly qualify for it. Manual
+    # diagnostic batches retain the general editorial minimum.
+    from app.services.editorial_publication import AUTO_MIN_MEDIA, AUTO_MIN_REPORTS, AUTO_MIN_PERSPECTIVES
+    min_media = AUTO_MIN_MEDIA if automatic_only else MIN_INDEPENDENT_MEDIA
+    min_reports = AUTO_MIN_REPORTS if automatic_only else MIN_ORIGINAL_REPORTS
     events = []
     used = 0
     now = clock or (lambda: datetime.now(UTC))
@@ -162,7 +168,7 @@ def run_batch(
             if row is None:
                 selected = select_prompt_input(current)
                 media, reports = cited_media_counts(selected, {c.claim_id for c in selected.claims})
-                if media < MIN_INDEPENDENT_MEDIA or reports < MIN_ORIGINAL_REPORTS:
+                if media < min_media or reports < min_reports:
                     event(story_id, "insufficient_bounded_input", media=media, reports=reports)
                     continue
                 if not execute:
@@ -211,6 +217,13 @@ def run_batch(
             draft = EditorialDraft.model_validate(row.draft)
             if evaluate_draft(selected, draft).reasons != ["semantic_review_required"]:
                 event(story_id, "structural_gate_rejected", generation_id=str(row.id))
+                continue
+            if automatic_only and (
+                row.decision["independent_media"] < AUTO_MIN_MEDIA
+                or row.decision["original_reports"] < AUTO_MIN_REPORTS
+                or row.decision["distinct_perspective_candidates"] < AUTO_MIN_PERSPECTIVES
+            ):
+                event(story_id, "below_automatic_release_minimum", generation_id=str(row.id))
                 continue
             with session_factory() as db:
                 if _review_exists(db, row):

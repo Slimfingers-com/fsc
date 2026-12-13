@@ -147,7 +147,7 @@ def main():
     used, checks, failed = challenge_candidates(SessionLocal, service, **kwargs)
     batch = None
     if not failed:
-        batch = run_batch(SessionLocal, service, max_calls=2, scan_limit=16, **kwargs)
+        batch = run_batch(SessionLocal, service, max_calls=2, scan_limit=20, automatic_only=True, **kwargs)
         # A newly stored primary review should be challenged before another
         # ingestion/reclustering cycle can invalidate its exact evidence.
         # All calls still reserve through the common ledger (max 4/cycle).

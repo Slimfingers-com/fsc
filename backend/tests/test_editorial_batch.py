@@ -171,3 +171,14 @@ def test_provider_http_error_stops_batch_and_records_status(monkeypatch):
     with TestSessionLocal() as db:
         attempt = db.scalar(select(EditorialAttempt))
         assert attempt.status == "failed" and attempt.error_code == "HTTP_429"
+
+
+def test_automatic_batch_skips_inputs_below_pilot_minimum(monkeypatch):
+    source, draft, calls = setup_batch(monkeypatch)
+    preview = run_batch(TestSessionLocal, None, automatic_only=True)
+    assert preview["events"][0]["status"] == "insufficient_bounded_input"
+    result = run_batch(TestSessionLocal, None, execute=True, automatic_only=True,
+                       api_key="test-key", model="test")
+    assert result["reserved_by_run"] == 0 and calls == []
+    # The general diagnostic path still accepts the original minimum.
+    assert run_batch(TestSessionLocal, None)["events"][0]["status"] == "generation_candidate"
