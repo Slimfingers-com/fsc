@@ -33,6 +33,7 @@ from app.services.consensus import ConsensusRunner, ConsensusService
 from app.services.coverage import CoverageRunner, CoverageService
 from app.services.evidence import EvidenceRunner, EvidenceService
 from app.services.story_analysis import StoryAnalysisService
+from app.services.editorial_analysis import candidate_ids
 
 
 def choose_targets(missing: list[UUID], limit: int) -> list[UUID]:
@@ -54,7 +55,7 @@ def choose_targets(missing: list[UUID], limit: int) -> list[UUID]:
 
 def choose_audit_candidates(
     story_ids: list[UUID], *, newest_count: int, rotating_count: int,
-    slot: int,
+    slot: int, priority_ids: list[UUID] | None = None,
 ) -> list[UUID]:
     """Audit a bounded recent cohort and rotating older cohort per 15-min slot.
 
@@ -66,8 +67,15 @@ def choose_audit_candidates(
         raise ValueError("audit limits and slot must not be negative")
     if len(set(story_ids)) != len(story_ids):
         raise ValueError("eligible story IDs must be unique")
-    newest = story_ids[:newest_count]
-    older = story_ids[len(newest):]
+    # Only use IDs already eligible under the existing stabilization window.
+    # A small dedicated share avoids starving rich but older editorial stories.
+    eligible = set(story_ids)
+    priority = list(dict.fromkeys(sid for sid in (priority_ids or []) if sid in eligible))
+    priority = priority[:newest_count // 2]
+    priority_set = set(priority)
+    remaining = [sid for sid in story_ids if sid not in priority_set]
+    newest = priority + remaining[:newest_count-len(priority)]
+    older = remaining[newest_count-len(priority):]
     if not older or not rotating_count:
         return newest
     start = (slot * 997) % len(older)
@@ -187,6 +195,16 @@ def find_missing(
             ).all()
         )
         db.rollback()
+        # The existing publication prefilter includes stale coverage
+        # generations: this is intentional for targeted catch-up.
+        try:
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
+            priority_ids = candidate_ids(db, limit=20)
+        except Exception:
+            logging.warning("Editorial priority unavailable; retaining normal audit")
+            priority_ids = []
+        finally:
+            db.rollback()
 
     # Newer Stories receive repeated attention. For older Stories, the
     # rotating quarter-hour cohort prevents repeatedly inspecting the
@@ -198,6 +216,7 @@ def find_missing(
         newest_count=max(16, target_limit * 2),
         rotating_count=max(24, target_limit * 4),
         slot=slot,
+        priority_ids=priority_ids,
     )
     analysis = StoryAnalysisService(coverage_service)
     missing: list[UUID] = []
@@ -208,6 +227,7 @@ def find_missing(
                 break
             checked += 1
             try:
+                db.execute(text("SET LOCAL statement_timeout = '10s'"))
                 if analysis.load(db, story_id=story_id) is None:
                     missing.append(story_id)
             except Exception:

@@ -251,3 +251,14 @@ def test_main_reports_sample_only_not_false_global_freshness(monkeypatch, capsys
     assert "eligible=5500 audited=50" in output
     assert "current_in_sample=49 missing_in_sample=1" in output
     assert "current=5499" not in output
+
+
+def test_editorial_priority_is_bounded_and_preserves_live_and_rotating_work():
+    ids = [uuid4() for _ in range(50)]
+    prioritized = [ids[30], ids[31], ids[32], ids[33], uuid4(), ids[34]]
+    result = job.choose_audit_candidates(ids, newest_count=6, rotating_count=8,
+                                         slot=1, priority_ids=prioritized)
+    assert result[:3] == ids[30:33]
+    assert result[3:6] == ids[:3]
+    assert len(result) == len(set(result)) == 14
+    assert set(result).issubset(ids)
