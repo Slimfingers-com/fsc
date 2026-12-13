@@ -40,6 +40,17 @@ if [[ -f "$OFFSITE_ENABLED" ]]; then
     --directory "$BACKUP_DIR" \
     --keep "$backup_path" \
     --execute
+
+  # Retention is deliberately bounded and only enabled after a successful
+  # local backup, encrypted upload, repository check and checksum validation.
+  # Failure is visible without invalidating the already verified backup.
+  if [[ -f /home/sven/.config/fsc-backup/news-retention-enabled ]]; then
+    echo "Starting bounded 30-day news retention..."
+    if ! bash "$REPO_DIR/scripts/news-retention.sh" --execute; then
+      echo "ERROR: News retention failed; no further batches attempted."
+      exit 1
+    fi
+  fi
 else
   # The latest complete local backup must remain available even when
   # offsite protection is temporarily disabled; do not prune local history.
