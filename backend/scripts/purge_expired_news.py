@@ -76,16 +76,34 @@ def purge_batch(db: Session, *, cutoff: datetime, batch: int,
     params = {"cutoff": cutoff, "batch": batch}
     story_ids = list(db.scalars(text(EXPIRED_STORIES), params))
     if execute and story_ids:
+        # Keep publication dates stable during the final eligibility check.
+        # The coordination lock prevents concurrent membership mutation.
+        db.execute(text("""
+            SELECT a.id FROM articles a
+            WHERE EXISTS (
+                SELECT 1 FROM story_articles sa
+                WHERE sa.article_id = a.id AND sa.story_id = ANY(:ids)
+            )
+            ORDER BY a.id FOR UPDATE
+        """), {"ids": story_ids}).all()
+        story_ids = list(db.scalars(text("""
+            SELECT s.id FROM stories s WHERE s.id = ANY(:ids)
+            AND s.created_at < :cutoff AND NOT EXISTS (
+                SELECT 1 FROM story_articles sa JOIN articles a ON a.id = sa.article_id
+                WHERE sa.story_id = s.id
+                AND greatest(sa.article_time, a.created_at,
+                             coalesce(a.published_at, a.created_at)) >= :cutoff
+            )
+        """), {"ids": story_ids, "cutoff": cutoff}))
         for table in STORY_CHILDREN:
             column = "id" if table == "stories" else "story_id"
             db.execute(text(f"DELETE FROM {table} WHERE {column} = ANY(:ids)"),
                        {"ids": story_ids})
-    article_ids = list(db.scalars(text(EXPIRED_ARTICLES), params))
+    # Lock eligible articles as part of selection, skipping locked rows;
+    # PostgreSQL rechecks the predicates if a concurrent update intervenes.
+    article_query = EXPIRED_ARTICLES + (" FOR UPDATE OF a SKIP LOCKED" if execute else "")
+    article_ids = list(db.scalars(text(article_query), params))
     if execute and article_ids:
-        # Exclude articles being modified by concurrent ingestion/processing.
-        article_ids = list(db.scalars(text(
-            "SELECT id FROM articles WHERE id = ANY(:ids) FOR UPDATE SKIP LOCKED"
-        ), {"ids": article_ids}))
         for table in ARTICLE_CHILDREN:
             column = "id" if table == "articles" else "article_id"
             db.execute(text(f"DELETE FROM {table} WHERE {column} = ANY(:ids)"),
