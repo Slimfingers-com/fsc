@@ -124,9 +124,12 @@ def test_identical_url_does_not_inflate_independence():
 
 
 def test_shadow_request_is_bounded_and_cannot_self_approve(monkeypatch):
-    from app.services.editorial_shadow import generate_shadow
+    from app.services.editorial_shadow import generate_shadow, prompt_aliases, _remap_draft
 
     source, draft = fixture()
+    aliases = prompt_aliases(source)
+    model_draft = _remap_draft(draft.model_dump(mode="json"), aliases, strict=True)
+    import json
     calls = []
 
     class Response:
@@ -137,7 +140,7 @@ def test_shadow_request_is_bounded_and_cannot_self_approve(monkeypatch):
             return {
                 "status": "completed",
                 "output": [{"type": "message", "content": [
-                    {"type": "output_text", "text": draft.model_dump_json()}
+                    {"type": "output_text", "text": json.dumps(model_draft)}
                 ]}],
                 "usage": {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30},
             }
@@ -157,6 +160,10 @@ def test_shadow_request_is_bounded_and_cannot_self_approve(monkeypatch):
     assert request["max_output_tokens"] <= 4000
     assert len(request["input"][1]["content"]) <= 6000
     assert usage["total_tokens"] == 30
+    assert result == draft
+    schema = request["text"]["format"]["schema"]
+    assert schema["$defs"]["CitedText"]["properties"]["claim_ids"]["items"]["enum"] == list(aliases.values())
+    assert schema["$defs"]["Perspective"]["properties"]["claim_ids"]["items"]["enum"] == list(aliases.values())
     assert not evaluate_draft(selected, result).eligible
 
 
@@ -171,4 +178,26 @@ def test_shadow_does_not_spend_on_undersourced_input(monkeypatch):
 
     monkeypatch.setattr("app.services.editorial_shadow.httpx.post", unexpected_call)
     with pytest.raises(ValueError, match="minimum independent report coverage"):
+        generate_shadow(source, api_key="test-key", model="test-model")
+
+
+def test_unknown_model_alias_fails_closed(monkeypatch):
+    from app.services.editorial_shadow import generate_shadow, prompt_aliases, _remap_draft
+    import json
+
+    source, draft = fixture()
+    model_draft = _remap_draft(draft.model_dump(mode="json"), prompt_aliases(source), strict=True)
+    model_draft["summary"][0]["claim_ids"] = ["CLM9999"]
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"status": "completed", "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": json.dumps(model_draft)}]}
+            ]}
+
+    monkeypatch.setattr("app.services.editorial_shadow.httpx.post", lambda *a, **k: Response())
+    with pytest.raises(ValueError, match="unknown provider citation alias"):
         generate_shadow(source, api_key="test-key", model="test-model")
