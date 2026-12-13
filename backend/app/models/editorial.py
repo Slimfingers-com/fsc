@@ -2,7 +2,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -74,3 +74,29 @@ class EditorialAttempt(BaseModel):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     usage: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class EditorialRelease(BaseModel):
+    """Separate, auditable authorization of an exact assessed generation."""
+    __tablename__ = "editorial_releases"
+    __table_args__ = (
+        Index("uq_editorial_release_active_story", "story_id", unique=True,
+              postgresql_where=text("deleted_at IS NULL")),
+        Index("ix_editorial_releases_generation_id", "generation_id"),
+        Index("ix_editorial_releases_assessment_id", "assessment_id"),
+    )
+    story_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("stories.id", ondelete="CASCADE"), nullable=False,
+    )
+    generation_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("editorial_generations.id", ondelete="CASCADE"), nullable=False,
+    )
+    assessment_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("editorial_assessments.id", ondelete="CASCADE"), nullable=False,
+    )
+    review_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    authorized_by: Mapped[str] = mapped_column(String(100), nullable=False)
+    authorized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
