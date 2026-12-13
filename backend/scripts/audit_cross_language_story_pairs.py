@@ -119,7 +119,7 @@ JOIN LATERAL (
               AND a.language_code IN ('de','en')
               AND ac.deleted_at IS NULL AND ac.semantic_model=:model
               AND ac.semantic_embedding IS NOT NULL
-              AND ac.semantic_input_hash IS NOT NULL
+              AND ac.semantic_input_hash = ac.claim_hash
               AND sa.article_time >= :cutoff
             ORDER BY a.language_code, f.source_id, ac.confidence DESC,
                      sa.article_time DESC, ac.id

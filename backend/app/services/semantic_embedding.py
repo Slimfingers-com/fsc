@@ -26,6 +26,7 @@ from app.repositories.article_processing import (
     ArticleProcessingRepository,
 )
 from app.semantic.provider import EmbeddingProvider, EmbeddingVector
+from app.services.semantic_priority import editorial_priority_article_ids
 
 
 logger = logging.getLogger(__name__)
@@ -626,6 +627,54 @@ class SemanticEmbeddingRunner:
             logger.warning("Semantic discovery pool timed out; preserving other claims")
             return []
 
+    def _claim_editorial_priority(
+        self, db: Session, *, limit: int, excluded_article_ids: set[UUID],
+    ) -> list[ArticleProcessingClaim]:
+        """Use only the reserved non-live capacity, with the normal lease path."""
+        if limit <= 0 or self.service.include_article_embeddings:
+            return []
+        try:
+            with db.begin_nested():
+                previous_timeout = db.scalar(text("SHOW statement_timeout"))
+                timeout_ms = max(1, int(min(8, self.claim_ttl_seconds / 8) * 1000))
+                db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                           {"value": f"{timeout_ms}ms"})
+                ids = editorial_priority_article_ids(
+                    db, now=self.clock(), model=self.service.provider.model,
+                    dimensions=getattr(self.service.provider, "dimensions", None),
+                    limit=min(100, max(25, limit * 4)),
+                    excluded_article_ids=excluded_article_ids,
+                )
+                articles = {
+                    article.id: article for article in db.scalars(
+                        select(Article).where(Article.id.in_(ids))
+                    )
+                } if ids else {}
+                active_claims = self.service.load_active_claims(db, ids)
+                candidates = [
+                    self.service.candidate(articles[aid], active_claims[aid])
+                    for aid in ids if aid in articles and active_claims.get(aid)
+                    and self.service.prepare(articles[aid], active_claims[aid]).claims
+                ]
+                claimed_at = self.clock()
+                claims = self.processing_repository.claim_candidates(
+                    db, pipeline=ArticlePipeline.SEMANTIC_EMBEDDING.value,
+                    candidates=candidates, worker_id=self.worker_id,
+                    now=claimed_at,
+                    claim_expires_at=claimed_at + timedelta(seconds=self.claim_ttl_seconds),
+                    limit=limit, preserve_candidate_order=True,
+                )
+                db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                           {"value": previous_timeout})
+                if claims:
+                    logger.info("Semantic editorial priority selected=%s", len(claims))
+                return claims
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "57014":
+                raise
+            logger.warning("Semantic editorial priority discovery timed out; preserving live claims")
+            return []
+
     def _claim_pending(
         self,
         db: Session,
@@ -655,6 +704,16 @@ class SemanticEmbeddingRunner:
             claim.article_id
             for claim in claims
         }
+
+        # Reallocate at most the existing reserved non-live quota; neither
+        # the worker batch limit nor the provider character budget increases.
+        priority_limit = min(limit - live_limit, max(1, limit // 5),
+                             limit - len(claims))
+        priority_claims = self._claim_editorial_priority(
+            db, limit=priority_limit, excluded_article_ids=claimed_article_ids,
+        )
+        claims.extend(priority_claims)
+        claimed_article_ids.update(claim.article_id for claim in priority_claims)
 
         backfill_limit = limit - len(claims)
         backfill_claims = self._try_claim_pending_pool(
