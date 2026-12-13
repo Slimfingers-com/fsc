@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, or_, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from app.clustering.features import (
@@ -33,6 +34,7 @@ from app.repositories.article_processing import (
     ArticleProcessingRepository,
 )
 from app.repositories.story import StoryRepository
+from app.services.story_feature_priority import recent_feature_article_ids
 
 
 logger = logging.getLogger(__name__)
@@ -887,6 +889,56 @@ class StoryClusteringRunner:
 
         return claims
 
+    def _claim_recent_feature_refresh(
+        self, db: Session, *, limit: int, now: datetime,
+        excluded_article_ids: set[UUID],
+    ) -> list[ArticleProcessingClaim]:
+        """Refresh recent memberships missing already-extracted canonical entities."""
+        if limit <= 0:
+            return []
+        try:
+            with db.begin_nested():
+                previous_timeout = db.scalar(text("SHOW statement_timeout"))
+                timeout_ms = max(1, int(min(8, self.claim_ttl_seconds / 8) * 1000))
+                db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                           {"value": f"{timeout_ms}ms"})
+                article_ids = recent_feature_article_ids(
+                    db, now=now, limit=min(40, max(8, limit * 4)),
+                    excluded_article_ids=excluded_article_ids,
+                )
+                if not article_ids:
+                    db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                               {"value": previous_timeout})
+                    return []
+                articles = {a.id: a for a in db.scalars(
+                    select(Article).where(Article.id.in_(article_ids))
+                )}
+                entities, topics = self.service.repository.load_feature_ids(db, article_ids)
+                candidates = [
+                    self.service.candidate(
+                        articles[aid], entity_ids=entities[aid], topic_ids=topics[aid],
+                        window_hours=self.window_hours, candidate_limit=self.candidate_limit,
+                    )
+                    for aid in article_ids if aid in articles
+                ]
+                claimed_at = self.clock() if candidates else now
+                claims = self.processing_repository.claim_candidates(
+                    db, pipeline=ArticlePipeline.STORY_CLUSTERING.value,
+                    candidates=candidates, worker_id=self.worker_id, now=claimed_at,
+                    claim_expires_at=claimed_at+timedelta(seconds=self.claim_ttl_seconds),
+                    limit=limit, preserve_candidate_order=True,
+                )
+                db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                           {"value": previous_timeout})
+                if claims:
+                    logger.info("Story recent feature refresh selected=%s", len(claims))
+                return claims
+        except OperationalError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "57014":
+                raise
+            logger.warning("Recent story feature discovery timed out; preserving live claims")
+            return []
+
     def _claim_pending(
         self,
         db: Session,
@@ -919,6 +971,17 @@ class StoryClusteringRunner:
             claim.article_id
             for claim in claims
         }
+
+        # Reuse at most half of the reserved non-live allocation for
+        # recent real feature changes; keep old-backfill capacity as well.
+        refresh_limit = min(max(0, (limit - live_limit + 1) // 2),
+                            limit - len(claims))
+        refresh_claims = self._claim_recent_feature_refresh(
+            db, limit=refresh_limit, now=now,
+            excluded_article_ids=claimed_article_ids,
+        )
+        claims.extend(refresh_claims)
+        claimed_article_ids.update(claim.article_id for claim in refresh_claims)
 
         backfill_limit = limit - len(claims)
         backfill_claims = self._claim_pending_pool(

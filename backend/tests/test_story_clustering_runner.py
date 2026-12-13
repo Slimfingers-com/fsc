@@ -1424,3 +1424,61 @@ def test_claim_only_semantic_completion_does_not_recluster_story():
     assert (second.selected, second.processed, second.failed) == (
         0, 0, 0
     )
+
+
+def test_recent_feature_refresh_uses_reserved_capacity_for_real_entity_changes():
+    from app.analysis.provider import EntityType, TextPart
+    from app.models.entity import ArticleEntity, Entity
+    from app.services.story_feature_priority import recent_feature_article_ids
+
+    old_ids = create_committed_articles(3)
+    initial = make_runner(worker_id="feature-refresh-initial")
+    assert initial.run_pending(limit=3).processed == 3
+    target = old_ids[0]
+    with TestSessionLocal.begin() as db:
+        entity = Entity(canonical_name="Berlin", normalized_name="berlin",
+                        entity_type=EntityType.LOCATION)
+        db.add(entity)
+        db.flush()
+        eid = entity.id
+        db.add(ArticleEntity(
+            article_id=target, entity_id=eid, mention_text="Berlin",
+            normalized_mention="berlin", entity_type=EntityType.LOCATION,
+            text_source=TextPart.TITLE, start_offset=0, end_offset=6,
+            confidence=0.9, salience=0.9, extraction_provider="test",
+            extraction_version="1",
+        ))
+        db.flush()
+        assert recent_feature_article_ids(db, now=datetime.now(UTC), limit=8) == [target]
+        assert not recent_feature_article_ids(db, now=datetime.now(UTC), limit=8,
+                                              excluded_article_ids={target})
+    live_id = create_committed_articles(1)[0]
+    runner = make_runner(worker_id="feature-refresh", live_claim_fraction=0.5)
+    result = runner.run_pending(limit=2)
+    assert (result.selected, result.processed, result.failed) == (2, 2, 0)
+    with TestSessionLocal() as db:
+        membership = db.scalar(select(StoryArticle).where(
+            StoryArticle.article_id == target, StoryArticle.deleted_at.is_(None)
+        ))
+        assert eid in membership.entity_ids
+        assert db.scalar(select(StoryArticle.id).where(
+            StoryArticle.article_id == live_id, StoryArticle.deleted_at.is_(None)
+        ))
+        assert not recent_feature_article_ids(db, now=datetime.now(UTC), limit=8)
+
+
+def test_recent_feature_discovery_timeout_preserves_live_claims(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    create_committed_articles(2)
+    runner = make_runner(worker_id="feature-timeout", live_claim_fraction=0.5)
+
+    class Cancelled(Exception):
+        sqlstate = "57014"
+
+    def timeout(*args, **kwargs):
+        raise OperationalError("statement", {}, Cancelled())
+
+    monkeypatch.setattr("app.services.story_clustering.recent_feature_article_ids", timeout)
+    result = runner.run_pending(limit=2)
+    assert (result.selected, result.processed, result.failed) == (2, 2, 0)
