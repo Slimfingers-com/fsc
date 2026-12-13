@@ -248,3 +248,11 @@ def test_uncertain_provenance_cannot_inflate_counts_or_pass_publication():
     assert decision.original_reports == 7
     # Another article in the same family still exists; do not overcollapse it.
     assert decision.independent_media == 5
+
+
+def test_prompt_excludes_unresolved_provenance_before_spending():
+    source, _ = fixture()
+    source.reports[0].dependency_warnings = ["unresolved_agency:associated-press"]
+    selected = select_prompt_input(source)
+    assert source.reports[0].article_id not in {r.article_id for r in selected.reports}
+    assert source.claims[0].claim_id not in {c.claim_id for c in selected.claims}
