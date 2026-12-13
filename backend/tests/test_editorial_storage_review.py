@@ -132,16 +132,16 @@ def test_explicit_revision_preserves_exact_source_and_never_approves(monkeypatch
     updated.title = "Überarbeitet"
     requests = []
 
-    def request(data, **kwargs):
-        import json
-        requests.append(json.loads(data))
+    def request(input_source, **kwargs):
+        requests.append((input_source.model_dump(mode="json"), kwargs))
         return updated, {"total_tokens": 15}
 
     monkeypatch.setattr("app.services.editorial_revision._request_draft", request)
     result, usage = revise_shadow(source, draft, report, api_key="test-key", model="test-model")
     assert result == updated and usage["total_tokens"] == 15
     assert len(requests) == 1
-    assert requests[0]["source"] == source.model_dump(mode="json")
+    assert requests[0][0] == source.model_dump(mode="json")
+    assert requests[0][1]["previous_draft"] == draft
     assert not evaluate_draft(source, result).eligible
     with pytest.raises(ValueError, match="does not need revision"):
         revise_shadow(source, draft, passing_report(draft), api_key="test-key", model="test-model")

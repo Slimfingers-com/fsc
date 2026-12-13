@@ -278,7 +278,7 @@ def evaluate_draft(
     visible_text = [draft.title, draft.selection_reason, *(block.text for block in blocks)]
     for perspective in draft.perspectives:
         visible_text.extend([perspective.actor, perspective.position])
-    if any(re.search(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b",
+    if any(re.search(r"\b(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|CLM\d{4})\b",
                      item, re.IGNORECASE) for item in visible_text):
         reasons.append("internal_identifier_in_visible_text")
     positions: set[str] = set()

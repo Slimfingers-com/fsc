@@ -44,7 +44,8 @@ def revise_shadow(
     if len(data) > 100000:
         raise ValueError("revision input exceeds bounded context")
     return _request_draft(
-        data, system_prompt=REVISION_PROMPT, api_key=api_key, model=model,
+        source, system_prompt=REVISION_PROMPT, api_key=api_key, model=model,
         base_url=base_url, timeout_seconds=timeout_seconds,
-        max_output_tokens=max_output_tokens,
+        max_output_tokens=max_output_tokens, previous_draft=draft,
+        advisory_review=report.model_dump(mode="json"),
     )

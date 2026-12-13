@@ -33,8 +33,8 @@ Ausgewogenheit. Nenne Originalquellen nicht als unabhängig, nur weil sie
 unterschiedliche Namen haben. Primärquellen und Interessenvertretungen sind
 Belege, keine zusätzlichen unabhängigen Medien. Keine Wahrheitsnoten.
 Nutze kurze, verständliche Zusammenfassung und quellenübergreifende Einordnung.
-Keine URLs und keine Claim-UUIDs in sichtbaren Texten; Referenzen ausschließlich
-im Feld claim_ids. selection_reason und title sind kurze reine deutsche Texte.
+Keine URLs und keine Claim-IDs in sichtbaren Texten; Referenzen ausschließlich
+im Feld claim_ids. Nutze exakt die vorgegebenen kurzen CLM-Referenzen. selection_reason und title sind kurze reine deutsche Texte.
 Verwende konkrete belegte Sachverhalte statt weiter gefasster Sammelbegriffe.
 Keine Publikationsfreigabe.
 """
@@ -94,17 +94,83 @@ def generate_shadow(
     if media < MIN_INDEPENDENT_MEDIA or reports < MIN_ORIGINAL_REPORTS:
         raise ValueError("bounded input does not meet minimum independent report coverage")
     draft, usage = _request_draft(
-        selected.model_dump_json(), system_prompt=SYSTEM_PROMPT, api_key=api_key,
+        selected, system_prompt=SYSTEM_PROMPT, api_key=api_key,
         model=model, base_url=base_url, timeout_seconds=timeout_seconds,
         max_output_tokens=max_output_tokens,
     )
     return selected, draft, usage
 
 
+DRAFT_SECTIONS = ("summary", "common_ground", "perspectives", "differences",
+                  "open_questions", "international_comparison")
+
+
+def prompt_aliases(source: EditorialInput) -> dict[str, str]:
+    """Stable short IDs only within this provider call, never in storage."""
+    ids = sorted({claim.claim_id for claim in source.claims})
+    if not ids or len(ids) != len(source.claims):
+        raise ValueError("invalid or duplicate claim IDs in editorial input")
+    return {claim_id: f"CLM{index:04d}" for index, claim_id in enumerate(ids, 1)}
+
+
+def _prompt_source(source: EditorialInput, aliases: dict[str, str]) -> dict:
+    data = source.model_dump(mode="json")
+    # Generation IDs are necessary for the persisted artifact, not reasoning.
+    data.pop("generations")
+    data.pop("story_id")
+    for field, collection, prefix in (
+        ("article_id", "reports", "A"),
+        ("source_id", "reports", "S"),
+        ("independence_key", "reports", "F"),
+        ("group_id", "claims", "G"),
+    ):
+        mapping = {key: f"{prefix}{i:04d}" for i, key in enumerate(
+            sorted({row[field] for row in data[collection]}), 1
+        )}
+        for row in data[collection]:
+            row[field] = mapping[row[field]]
+        if field == "article_id":
+            for claim in data["claims"]:
+                claim[field] = mapping[claim[field]]
+    for claim in data["claims"]:
+        claim["claim_id"] = aliases[claim["claim_id"]]
+    return data
+
+
+def _remap_draft(data: dict, mapping: dict[str, str], *, strict: bool) -> dict:
+    for section in DRAFT_SECTIONS:
+        for block in data[section]:
+            values = []
+            for claim_id in block["claim_ids"]:
+                if claim_id not in mapping and strict:
+                    raise ValueError("unknown provider citation alias")
+                values.append(mapping.get(claim_id, "INVALID_PRIOR_REFERENCE"))
+            block["claim_ids"] = values
+    return data
+
+
+def _draft_schema(aliases: dict[str, str]) -> dict:
+    schema = EditorialDraft.model_json_schema()
+    for definition in ("CitedText", "Perspective"):
+        schema["$defs"][definition]["properties"]["claim_ids"]["items"]["enum"] = list(aliases.values())
+    return schema
+
+
 def _request_draft(
-    data: str, *, system_prompt: str, api_key: str, model: str, base_url: str,
+    source: EditorialInput, *, system_prompt: str, api_key: str, model: str, base_url: str,
     timeout_seconds: float, max_output_tokens: int,
+    previous_draft: EditorialDraft | None = None, advisory_review: dict | None = None,
 ) -> tuple[EditorialDraft, dict]:
+    aliases = prompt_aliases(source)
+    model_source = _prompt_source(source, aliases)
+    if previous_draft is not None:
+        data = {
+            "source": model_source,
+            "previous_draft": _remap_draft(previous_draft.model_dump(mode="json"), aliases, strict=False),
+            "advisory_review": advisory_review,
+        }
+    else:
+        data = model_source
     response = httpx.post(
         f"{base_url.rstrip('/')}/responses",
         headers={"Authorization": f"Bearer {api_key}"},
@@ -114,11 +180,11 @@ def _request_draft(
             "max_output_tokens": max_output_tokens,
             "input": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": data},
+                {"role": "user", "content": json.dumps(data, ensure_ascii=False, separators=(",", ":"))},
             ],
             "text": {"format": {
                 "type": "json_schema", "name": "editorial_draft", "strict": True,
-                "schema": EditorialDraft.model_json_schema(),
+                "schema": _draft_schema(aliases),
             }},
         },
         timeout=timeout_seconds,
@@ -137,7 +203,9 @@ def _request_draft(
                     parts.append(part["text"])
     if not parts:
         raise ValueError("editorial generation contains no structured output")
-    draft = EditorialDraft.model_validate(json.loads("".join(parts)))
+    raw = EditorialDraft.model_validate(json.loads("".join(parts)))
+    inverse = {alias: claim_id for claim_id, alias in aliases.items()}
+    draft = EditorialDraft.model_validate(_remap_draft(raw.model_dump(mode="json"), inverse, strict=True))
     usage = payload.get("usage") or {}
     return draft, {
         key: usage.get(key) for key in ("input_tokens", "output_tokens", "total_tokens")
