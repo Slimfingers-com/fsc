@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.analysis.normalization import normalize_name
@@ -33,6 +34,7 @@ from app.repositories.article_processing import (
     ArticleProcessingRepository,
 )
 from app.repositories.entity_topic import EntityTopicRepository
+from app.services.entity_priority import editorial_entity_priority_article_ids
 
 logger = logging.getLogger(__name__)
 
@@ -552,6 +554,28 @@ class EntityTopicAnalysisRunner:
             )
         )
 
+        # Give at most 20% of the existing batch to current, source-rich
+        # stories whose local entity extraction has never completed.
+        # Preserve the normal live/stale candidate order for the remainder.
+        priority_limit = min(20, limit // 5)
+        priority = []
+        if priority_limit:
+            try:
+                with db.begin_nested():
+                    previous = db.scalar(text("SHOW statement_timeout"))
+                    db.execute(text("SET LOCAL statement_timeout = '5s'"))
+                    priority = editorial_entity_priority_article_ids(
+                        db, now=now, limit=priority_limit,
+                    )
+                    db.execute(text("SELECT set_config('statement_timeout', :v, true)"),
+                               {"v": previous})
+            except OperationalError as exc:
+                if getattr(exc.orig, "sqlstate", None) != "57014":
+                    raise
+                logger.warning("Editorial entity priority timed out; retaining normal work")
+        if priority:
+            logger.info("Editorial entity priority candidates=%s", len(priority))
+        article_ids = list(dict.fromkeys([*priority, *article_ids]))
         if not article_ids:
             return []
 
