@@ -14,6 +14,9 @@ from app.models.editorial import EditorialAttempt
 
 DAILY_CALL_LIMIT = 6
 MAX_CALLS_PER_RUN = 4
+# Keep the batch below the existing project RPM/TPM limits. This is a
+# cross-process reservation interval, not a global account rate guarantee.
+MIN_REQUEST_INTERVAL_SECONDS = 61
 # Fixed PostgreSQL transaction-level lock shared by all batch invocations.
 BUDGET_LOCK = 0x465343454449
 
@@ -28,6 +31,11 @@ def calls_reserved_today(db: Session, *, now: datetime) -> int:
     return int(db.scalar(select(func.count()).select_from(EditorialAttempt).where(
         EditorialAttempt.created_at >= start, EditorialAttempt.created_at < end,
     )) or 0)
+
+
+def next_reservation_at(db: Session) -> datetime | None:
+    last = db.scalar(select(func.max(EditorialAttempt.created_at)))
+    return last + timedelta(seconds=MIN_REQUEST_INTERVAL_SECONDS) if last else None
 
 
 def reserve_call(
@@ -51,6 +59,9 @@ def reserve_call(
             EditorialAttempt.created_at >= start, EditorialAttempt.created_at < end,
         ).limit(1)):
             return None, "story_generation_cooldown"
+    allowed_at = next_reservation_at(db)
+    if allowed_at is not None and now < allowed_at:
+        return None, "rate_window"
     row = EditorialAttempt(
         story_id=story_id, generation_id=generation_id, key_digest=key_digest,
         stage=stage, status="reserved", model=model, usage={}, created_at=now,

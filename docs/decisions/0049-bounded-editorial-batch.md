@@ -22,3 +22,15 @@ results. Review only structurally valid drafts; resume unreviewed current
 generations on a later invocation. No scheduled execution, automatic
 revision, approval or public publication in this stage. Representative
 review calibration remains required before public cutover.
+
+## Production follow-up
+
+The initial controlled batch stored two routine-news rejections, but two
+further requests failed with HTTP errors. In addition to the daily cap,
+enforce a shared minimum interval of 61 seconds between batch reservations
+using the same advisory lock. Wait at most once for the next rate window,
+outside database transactions; never retry the provider request itself.
+Record a sanitized HTTP status and stop the batch on provider HTTP/network
+errors instead of spending more reservations on subsequent candidates.
+The interval conservatively protects the existing 2 RPM / 30k TPM limits
+but cannot guarantee the entire account's quota when other paths are active.
