@@ -8,7 +8,7 @@ from app.models.claim_relation import (
     StoryClaimGroupMember,
     StoryClaimRelation,
 )
-from app.models.editorial import EditorialGeneration, EditorialAssessment
+from app.models.editorial import EditorialGeneration, EditorialAssessment, EditorialAttempt
 from app.models.evidence import StoryClaimEvidence, StoryEvidence
 from app.models.entity import ArticleEntity, Entity, EntityAlias
 from app.models.feed import Feed
@@ -24,6 +24,7 @@ from app.models.topic import ArticleTopic, Topic
 __all__ = [
     "EditorialGeneration",
     "EditorialAssessment",
+    "EditorialAttempt",
     "Article",
     "ArticleClaim",
     "ArticlePerspective",
