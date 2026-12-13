@@ -72,7 +72,7 @@ def test_agency_provenance_backfill_is_unverified_and_idempotent(db):
         "historical-2",
         "Jane Doe, Associated Press",
     )
-    _article(
+    third = _article(
         db,
         downstream,
         "historical-3",
@@ -83,17 +83,18 @@ def test_agency_provenance_backfill_is_unverified_and_idempotent(db):
     report = backfiller.backfill(db)
 
     assert report.scanned_articles == 3
-    assert report.detected_candidates == 2
-    assert report.change_count == 2
+    assert report.detected_candidates == 3
+    assert report.change_count == 3
     assert report.already_present == 0
-    assert report.changes_by_source == {"associated-press": 2}
+    assert report.changes_by_source == {"associated-press": 3}
 
     repository = SourceDependencyRepository()
     rows = (
         repository.list_article_provenance(db, article_id=first.id)
         + repository.list_article_provenance(db, article_id=second.id)
+        + repository.list_article_provenance(db, article_id=third.id)
     )
-    assert len(rows) == 2
+    assert len(rows) == 3
     assert all(row.upstream_source_id == agency.id for row in rows)
     assert all(
         row.relation_kind == ArticleProvenanceKind.SUPPLIED_BY
@@ -107,9 +108,9 @@ def test_agency_provenance_backfill_is_unverified_and_idempotent(db):
     assert all(row.review_status == ArticleProvenanceReviewStatus.PENDING for row in rows)
 
     repeated = backfiller.backfill(db)
-    assert repeated.detected_candidates == 2
+    assert repeated.detected_candidates == 3
     assert repeated.change_count == 0
-    assert repeated.already_present == 2
+    assert repeated.already_present == 3
     assert (
         len(repository.list_article_provenance(db, article_id=first.id))
         == 1
