@@ -84,3 +84,15 @@ def test_upstream_article_remains_available_to_recent_coverage(db):
     assert purge_batch(db, cutoff=now-timedelta(days=30), batch=50, execute=True) == (1, 1)
     assert exists(db, "articles", "id", upstream)
     assert exists(db, "article_provenance", "upstream_article_id", upstream)
+
+
+def test_story_batch_is_bounded_independently_of_article_batch(db):
+    first = build_complete_analysis_story(db)
+    second = build_complete_analysis_story(db)
+    now = datetime.now(UTC)
+    age_story(db, first, now-timedelta(days=45))
+    age_story(db, second, now-timedelta(days=44))
+    assert purge_batch(db, cutoff=now-timedelta(days=30), batch=50,
+                       story_batch=1, execute=True) == (1, len(first["articles"]))
+    assert exists(db, "stories", "id", second["story"].id)
+    assert not exists(db, "stories", "id", first["story"].id)
