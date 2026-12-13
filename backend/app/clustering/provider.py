@@ -5,6 +5,13 @@ from uuid import UUID
 
 
 @dataclass(frozen=True, slots=True)
+class ClaimSignal:
+    claim_hash: str
+    model: str
+    vector: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class StoryClusteringInput:
     article_id: UUID
     language_code: str | None
@@ -14,6 +21,7 @@ class StoryClusteringInput:
     topic_ids: tuple[UUID, ...]
     semantic_embedding: tuple[float, ...] | None = None
     semantic_model: str | None = None
+    claim_signals: tuple[ClaimSignal, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +36,7 @@ class StoryCandidate:
     language_code: str | None
     semantic_embedding: tuple[float, ...] | None = None
     semantic_model: str | None = None
+    claim_signals: tuple[ClaimSignal, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

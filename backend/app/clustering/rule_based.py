@@ -1,4 +1,6 @@
 from uuid import UUID
+from datetime import timedelta
+from itertools import combinations
 
 from app.semantic.provider import cosine_similarity
 from app.clustering.provider import (
@@ -27,6 +29,8 @@ class RuleBasedStoryClusterer(StoryClusterer):
     cross_language_min_shared_entities = 2
     cross_language_strong_entity_count = 3
     cross_language_min_shared_title_terms = 3
+    cross_language_claim_threshold = 0.78
+    cross_language_claim_anchor_threshold = 0.82
 
     def __init__(
         self,
@@ -132,6 +136,40 @@ class RuleBasedStoryClusterer(StoryClusterer):
             len(left_set),
             len(right_set),
         )
+
+    def _cross_language_claim_match(self, article, candidate, shared_entities, shared_terms):
+        """Two distinct current claims plus independent lexical/entity anchors.
+
+        Claim vectors are not article embeddings. A single high score, a
+        repeated paraphrase, or generic topic overlap never qualifies.
+        """
+        if {article.language_code, candidate.language_code} != {"de", "en"}:
+            return 0.0
+        if abs(article.article_time - candidate.article_time) > timedelta(hours=24):
+            return 0.0
+        if not (shared_entities >= 2 or (shared_entities >= 1 and shared_terms >= 2)):
+            return 0.0
+        pairs = []
+        for a in article.claim_signals[:4]:
+            for b in candidate.claim_signals[:4]:
+                if a.model != b.model or not a.vector or len(a.vector) != len(b.vector):
+                    continue
+                score = cosine_similarity(a.vector, b.vector)
+                if score >= self.cross_language_claim_threshold:
+                    pairs.append((score, a, b))
+        best = 0.0
+        for (x, a, b), (y, c, d) in combinations(pairs, 2):
+            if a.claim_hash == c.claim_hash or b.claim_hash == d.claim_hash:
+                continue
+            if (a.model != c.model or b.model != d.model
+                    or len(a.vector) != len(c.vector) or len(b.vector) != len(d.vector)):
+                continue
+            if max(x, y) < self.cross_language_claim_anchor_threshold:
+                continue
+            if cosine_similarity(a.vector, c.vector) >= 0.92 or cosine_similarity(b.vector, d.vector) >= 0.92:
+                continue
+            best = max(best, min(x, y))
+        return best
 
     def _score(
         self,
@@ -247,10 +285,15 @@ class RuleBasedStoryClusterer(StoryClusterer):
             )
         )
 
+        claim_match_score = (self._cross_language_claim_match(
+            article, candidate, shared_entities,
+            len(shared_title_term_values - _LOW_SIGNAL_TITLE_TERMS),
+        ) if cross_language else 0.0)
         if cross_language:
             if not (
                 semantic_match
                 or cross_language_entity_match
+                or claim_match_score > 0
             ):
                 return None
         elif not (
@@ -275,6 +318,7 @@ class RuleBasedStoryClusterer(StoryClusterer):
                 if cross_language_entity_match
                 else 0.0,
                 semantic_similarity,
+                claim_match_score,
             )
         else:
             title_overlap_similarity = (
@@ -310,6 +354,8 @@ class RuleBasedStoryClusterer(StoryClusterer):
             match_basis.append("cross_language_entities")
         if semantic_match:
             match_basis.append("semantic")
+        if claim_match_score:
+            match_basis.append("cross_language_claims")
 
         return (
             similarity,
@@ -328,6 +374,7 @@ class RuleBasedStoryClusterer(StoryClusterer):
                     if semantic_match
                     else None
                 ),
+                "cross_language_claim_score": claim_match_score,
                 "cross_language": cross_language,
                 "language_pair": [
                     article.language_code,

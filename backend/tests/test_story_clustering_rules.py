@@ -776,3 +776,28 @@ def test_cross_language_semantic_match_records_match_evidence():
     assert result.details["cross_language"] is True
     assert result.details["language_pair"] == ["de", "en"]
     assert result.details["match_basis"] == ["semantic"]
+
+
+def test_cross_language_claims_need_two_nonduplicate_matches_and_entity_anchor():
+    from dataclasses import replace
+    from app.clustering.provider import ClaimSignal
+    from datetime import timedelta
+    entity = uuid4()
+    signals = (ClaimSignal("a", "m", (1.0, 0.0, 0.0)), ClaimSignal("b", "m", (0.0, 1.0, 0.0)))
+    left = replace(make_article(language_code="de", title_terms=("specific", "event", "haushalt"),
+                  entity_ids=(entity,)), claim_signals=signals)
+    right = replace(make_candidate(language_code="en", title_terms=("specific", "event", "budget"),
+                    entity_ids=(entity,)), claim_signals=(
+                        ClaimSignal("c", "m", (1.0, 0.0, 0.0)), ClaimSignal("d", "m", (0.0, 1.0, 0.0))))
+    rule = RuleBasedStoryClusterer()
+    assert rule.cluster(left, (right,)).story_id == right.story_id
+    assert "cross_language_claims" in rule.cluster(left, (right,)).details["match_basis"]
+    for bad in [
+        replace(right, claim_signals=right.claim_signals[:1]),
+        replace(right, entity_ids=()),
+        replace(right, title_terms=("different", "topic")),
+        replace(right, article_time=left.article_time+timedelta(days=2)),
+        replace(right, claim_signals=(right.claim_signals[0], ClaimSignal("repeat","m",(1.0,0.0,0.0)))),
+        replace(right, claim_signals=tuple(replace(c, model="other") for c in right.claim_signals)),
+    ]:
+        assert rule.cluster(left, (bad,)).story_id is None
