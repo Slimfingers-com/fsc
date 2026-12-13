@@ -218,10 +218,28 @@ def cited_media_counts(
                if report.article_id in article_ids
                and report.confirmation_role == ConfirmationRole.EDITORIAL.value
                and _valid_url(report.url)]
-    return (
-        len({report.independence_key for report in reports}),
-        len({report.url for report in reports}),
-    )
+    # The same original URL can occur in multiple feeds. Do not inflate
+    # independence if conflicting family IDs refer to the identical report.
+    # Preserve query parameters (they can identify different articles).
+    families: dict[str, str] = {}
+    urls: dict[str, str] = {}
+
+    def root(key: str) -> str:
+        families.setdefault(key, key)
+        while families[key] != key:
+            key = families[key]
+        return key
+
+    for report in reports:
+        parts = urlsplit(report.url)
+        canonical = parts._replace(
+            scheme=parts.scheme.lower(), netloc=parts.netloc.lower(), fragment=""
+        ).geturl()
+        previous = urls.setdefault(canonical, report.independence_key)
+        left, right = root(previous), root(report.independence_key)
+        if left != right:
+            families[right] = left
+    return len({root(key) for key in families}), len(urls)
 
 
 def evaluate_draft(

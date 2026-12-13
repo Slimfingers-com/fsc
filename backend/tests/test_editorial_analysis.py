@@ -111,3 +111,64 @@ def test_small_current_story_not_candidate(db):
     story_id = data["story"].id
     assert story_id not in candidate_ids(db)
     assert load_editorial_input(db, story_id=story_id, service=service) is None
+
+
+def test_identical_url_does_not_inflate_independence():
+    source, draft = fixture()
+    source.reports[0].url = source.reports[1].url + "#fragment"
+    for index, report in enumerate(source.reports):
+        report.independence_key = str(index % 5)
+    decision = evaluate_draft(source, draft)
+    assert decision.independent_media == 4
+    assert decision.original_reports == 7
+
+
+def test_shadow_request_is_bounded_and_cannot_self_approve(monkeypatch):
+    from app.services.editorial_shadow import generate_shadow
+
+    source, draft = fixture()
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "status": "completed",
+                "output": [{"type": "message", "content": [
+                    {"type": "output_text", "text": draft.model_dump_json()}
+                ]}],
+                "usage": {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30},
+            }
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        return Response()
+
+    monkeypatch.setattr("app.services.editorial_shadow.httpx.post", fake_post)
+    selected, result, usage = generate_shadow(
+        source, api_key="test-key", model="test-model", max_characters=6000
+    )
+    assert len(calls) == 1
+    request = calls[0][1]["json"]
+    assert request["store"] is False
+    assert request["text"]["format"]["strict"] is True
+    assert request["max_output_tokens"] <= 4000
+    assert len(request["input"][1]["content"]) <= 6000
+    assert usage["total_tokens"] == 30
+    assert not evaluate_draft(selected, result).eligible
+
+
+def test_shadow_does_not_spend_on_undersourced_input(monkeypatch):
+    from app.services.editorial_shadow import generate_shadow
+
+    source, _ = fixture()
+    source.reports = source.reports[:2]
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("undersourced candidate must not trigger paid generation")
+
+    monkeypatch.setattr("app.services.editorial_shadow.httpx.post", unexpected_call)
+    with pytest.raises(ValueError, match="minimum independent report coverage"):
+        generate_shadow(source, api_key="test-key", model="test-model")

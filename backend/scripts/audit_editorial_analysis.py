@@ -50,7 +50,9 @@ def main() -> int:
                 "shadow_only": True, "usage": usage,
                 "decision": decision.model_dump(mode="json"),
                 "draft": draft.model_dump(mode="json"),
-                "original_reports": [r.model_dump(mode="json") for r in selected.reports],
+                "selected_input": selected.model_dump(mode="json"),
+                "provider": "openai-responses",
+                "model": settings.claim_relation_openai_model,
             }, ensure_ascii=False), flush=True)
     return 0
 
