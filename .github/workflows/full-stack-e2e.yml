@@ -46,6 +46,8 @@ jobs:
           bash -n infrastructure/backup/restore.sh
           bash -n infrastructure/backup/production-nightly.sh
           python3 -m unittest discover -s scripts/tests -p 'test_local_backup_retention.py' -v
+          bash -n scripts/editorial-cycle-cron.sh scripts/editorial-cutover.sh
+          python3 -m unittest discover -s scripts/tests -p 'test_editorial_cutover.py' -v
 
       - name: Build production images
         run: |
