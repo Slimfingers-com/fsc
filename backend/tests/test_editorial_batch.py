@@ -171,3 +171,55 @@ def test_provider_http_error_stops_batch_and_records_status(monkeypatch):
     with TestSessionLocal() as db:
         attempt = db.scalar(select(EditorialAttempt))
         assert attempt.status == "failed" and attempt.error_code == "HTTP_429"
+
+
+def test_automatic_batch_does_not_spend_on_inputs_below_auto_threshold(monkeypatch):
+    source, draft, calls = setup_batch(monkeypatch)
+    result = run_batch(TestSessionLocal, None, automatic=True, execute=True,
+                       api_key="test-key", model="test")
+    assert result["reserved_by_run"] == 0
+    assert result["events"][0]["status"] == "insufficient_bounded_input"
+    assert calls == []
+
+
+def test_automatic_cycle_generation_primary_and_challenge_release(monkeypatch):
+    from app.models.editorial import EditorialRelease
+    from app.services.editorial_analysis import Perspective
+    from scripts import run_editorial_cycle as cycle
+    source, draft, calls = setup_batch(monkeypatch)
+    for i in range(8, 12):
+        report = deepcopy(source.reports[0])
+        report.article_id = f"a{i}"
+        report.url = f"https://example.org/{i}"
+        report.independence_key = f"family{i}"
+        source.reports.append(report)
+        claim = deepcopy(source.claims[0])
+        claim.article_id, claim.claim_id, claim.group_id = f"a{i}", f"c{i}", f"g{i}"
+        source.claims.append(claim)
+        draft.summary[0].claim_ids.append(claim.claim_id)
+    draft.perspectives.append(Perspective(actor="C", position="Dritte Position", claim_ids=["c8"]))
+    clock = [datetime.now(UTC)]
+    def advance(seconds):
+        clock[0] += timedelta(seconds=seconds)
+    monkeypatch.setattr("app.services.editorial_publication.recent_story", lambda *a, **k: True)
+    monkeypatch.setattr("app.services.editorial_publication.load_editorial_input", lambda *a, **k: source)
+    monkeypatch.setattr(cycle, "load_editorial_input", lambda *a, **k: source)
+    def challenge(*args, **kwargs):
+        assert kwargs["challenge"] is True
+        calls.append("challenge")
+        return passing_report(draft), {"total_tokens": 20}
+    monkeypatch.setattr(cycle, "assess_shadow", challenge)
+    result = run_batch(TestSessionLocal, None, execute=True, automatic=True, max_calls=2,
+                       api_key="test-key", model="test", clock=lambda: clock[0], sleep=advance)
+    assert result["reserved_by_run"] == 2
+    advance(MIN_REQUEST_INTERVAL_SECONDS + 1)
+    kwargs = dict(execute=True, api_key="test-key", model="test", base_url="https://example.org", clock=lambda: clock[0])
+    used, events, failed = cycle.challenge_candidates(TestSessionLocal, None, **kwargs)
+    assert used == 1 and not failed
+    assert calls == ["generate", "review", "challenge"]
+    with TestSessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(EditorialRelease)) == 1
+        assert calls_reserved_today(db, now=clock[0]) == 3
+    advance(MIN_REQUEST_INTERVAL_SECONDS + 1)
+    assert cycle.challenge_candidates(TestSessionLocal, None, **kwargs)[0] == 0
+    assert calls == ["generate", "review", "challenge"]

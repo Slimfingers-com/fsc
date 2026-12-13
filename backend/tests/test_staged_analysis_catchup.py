@@ -251,3 +251,11 @@ def test_main_reports_sample_only_not_false_global_freshness(monkeypatch, capsys
     assert "eligible=5500 audited=50" in output
     assert "current_in_sample=49 missing_in_sample=1" in output
     assert "current=5499" not in output
+
+
+def test_editorial_priority_is_bounded_and_preserves_existing_audit_cohort():
+    ids = [uuid4() for _ in range(10)]
+    new = uuid4()
+    assert job.prioritize_editorial(ids, [new, ids[3], ids[8]], limit=2) == [
+        new, ids[3], *[x for x in ids if x != ids[3]]
+    ]

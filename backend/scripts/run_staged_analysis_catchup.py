@@ -33,6 +33,7 @@ from app.services.consensus import ConsensusRunner, ConsensusService
 from app.services.coverage import CoverageRunner, CoverageService
 from app.services.evidence import EvidenceRunner, EvidenceService
 from app.services.story_analysis import StoryAnalysisService
+from app.services.editorial_analysis import candidate_ids
 
 
 def choose_targets(missing: list[UUID], limit: int) -> list[UUID]:
@@ -160,6 +161,12 @@ def build_services():
     return relations, evidence, consensus, coverage
 
 
+def prioritize_editorial(audit_ids, editorial_ids, *, limit):
+    """Reserve a bounded first slice for source-rich current candidates."""
+    priority = list(dict.fromkeys(editorial_ids))[:limit]
+    return priority + [sid for sid in audit_ids if sid not in set(priority)]
+
+
 def find_missing(
     coverage_service: CoverageService, *, target_limit: int,
     audit_deadline: float,
@@ -187,6 +194,17 @@ def find_missing(
             ).all()
         )
         db.rollback()
+        # Coverage summaries can be stale; these IDs are hints only.
+        # Inspect them ahead of the generic rotating cohort, with no paid
+        # calls and no bypass of the four exact stage generation checks.
+        db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        try:
+            editorial_ids = candidate_ids(db, limit=min(20, target_limit))
+        except Exception:
+            logging.warning("Editorial priority unavailable; retaining normal audit")
+            editorial_ids = []
+        finally:
+            db.rollback()
 
     # Newer Stories receive repeated attention. For older Stories, the
     # rotating quarter-hour cohort prevents repeatedly inspecting the
@@ -199,6 +217,8 @@ def find_missing(
         rotating_count=max(24, target_limit * 4),
         slot=slot,
     )
+    priority_limit = max(1, target_limit // 2)
+    audit_ids = prioritize_editorial(audit_ids, editorial_ids, limit=priority_limit)
     analysis = StoryAnalysisService(coverage_service)
     missing: list[UUID] = []
     exceptions = checked = 0

@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 import json
 import time
 
+import httpx
+
 from sqlalchemy import select, text
 
 from app.api.story_analysis import service
@@ -25,12 +27,12 @@ def now():
     return datetime.now(UTC)
 
 
-def challenge_candidates(session_factory, analysis, *, execute, api_key, model, base_url):
+def challenge_candidates(session_factory, analysis, *, execute, api_key, model, base_url, clock=now):
     events = []
     with session_factory() as db:
         ids = list(db.scalars(select(EditorialGeneration.id)
             .where(EditorialGeneration.deleted_at.is_(None),
-                   EditorialGeneration.created_at >= now() - timedelta(days=7))
+                   EditorialGeneration.created_at >= clock() - timedelta(days=7))
             .order_by(EditorialGeneration.created_at.desc()).limit(20)))
     used = 0
     for gid in ids:
@@ -56,12 +58,12 @@ def challenge_candidates(session_factory, analysis, *, execute, api_key, model, 
                 continue
             if latest.reviewer_version == CHALLENGE_VERSION:
                 if assessed_decision(db, row=row, assessment=latest, current=current,
-                                     now=now(), policy=AUTO_POLICY) is not None:
+                                     now=clock(), policy=AUTO_POLICY) is not None:
                     if execute:
                         try:
                             release = authorize_release(db, row=row, assessment=latest,
                                 current=current, expected_digest=row.draft_digest,
-                                reviewer="automatic-two-checks-v1", now=now(), policy=AUTO_POLICY)
+                                reviewer="automatic-two-checks-v1", now=clock(), policy=AUTO_POLICY)
                             events.append({"generation": str(gid), "release": str(release.id)})
                         except ValueError:
                             events.append({"generation": str(gid), "status": "authorization_held"})
@@ -70,14 +72,14 @@ def challenge_candidates(session_factory, analysis, *, execute, api_key, model, 
                 continue
             if latest.reviewer_version != REVIEW_VERSION or used:
                 continue
-            if assessed_decision(db, row=row, assessment=latest, current=current, now=now()) is None:
+            if assessed_decision(db, row=row, assessment=latest, current=current, now=clock()) is None:
                 continue
             if not execute:
                 events.append({"generation": str(gid), "status": "challenge_candidate"})
                 continue
             attempt, reason = reserve_call(db, story_id=row.story_id, stage="review",
                 key_digest=_digest(["challenge", str(gid), row.draft_digest, CHALLENGE_VERSION, model]),
-                model=model, now=now(), generation_id=gid)
+                model=model, now=clock(), generation_id=gid)
             if attempt is None:
                 events.append({"generation": str(gid), "status": reason})
                 continue
@@ -94,26 +96,26 @@ def challenge_candidates(session_factory, analysis, *, execute, api_key, model, 
                 row = db.get(EditorialGeneration, gid)
                 current = load_editorial_input(db, story_id=story_id, service=analysis)
                 if row is None or not generation_is_current(row, current):
-                    finish_call(db, attempt, status="stale", now=now(), usage=usage)
+                    finish_call(db, attempt, status="stale", now=clock(), usage=usage)
                     events.append({"generation": str(gid), "status": "challenge_stale"})
                     continue
                 assessment = save_assessment(db, row=row, current=current, report=report,
                                              model=model, usage=usage, challenge=True)
-                finish_call(db, attempt, status="succeeded", now=now(), usage=usage)
+                finish_call(db, attempt, status="succeeded", now=clock(), usage=usage)
                 events.append({"generation": str(gid), "challenge_passed": assessment.passed})
                 if assessed_decision(db, row=row, assessment=assessment, current=current,
-                                     now=now(), policy=AUTO_POLICY) is not None:
+                                     now=clock(), policy=AUTO_POLICY) is not None:
                     try:
                         release = authorize_release(db, row=row, assessment=assessment,
                             current=current, expected_digest=row.draft_digest,
-                            reviewer="automatic-two-checks-v1", now=now(), policy=AUTO_POLICY)
+                            reviewer="automatic-two-checks-v1", now=clock(), policy=AUTO_POLICY)
                         events.append({"generation": str(gid), "release": str(release.id)})
                     except ValueError:
                         events.append({"generation": str(gid), "status": "authorization_held"})
         except Exception as exc:
             with session_factory.begin() as db:
-                finish_call(db, attempt, status="failed", now=now(), usage=usage,
-                            error_code=type(exc).__name__)
+                finish_call(db, attempt, status="failed", now=clock(), usage=usage,
+                            error_code=(f"HTTP_{exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__))
             events.append({"generation": str(gid), "status": "challenge_failed"})
             return used, events, True
     return used, events, False
@@ -147,12 +149,12 @@ def main():
     used, checks, failed = challenge_candidates(SessionLocal, service, **kwargs)
     batch = None
     if not failed:
-        batch = run_batch(SessionLocal, service, max_calls=2, scan_limit=16, **kwargs)
+        batch = run_batch(SessionLocal, service, max_calls=2, scan_limit=20, automatic=True, **kwargs)
+        failed = any(e["status"] == "batch_stopped_on_provider_failure" for e in batch["events"])
         # A newly stored primary review should be challenged before another
         # ingestion/reclustering cycle can invalidate its exact evidence.
         # All calls still reserve through the common ledger (max 4/cycle).
-        if args.execute and not any(e["status"] == "batch_stopped_on_provider_failure"
-                                   for e in batch["events"]):
+        if args.execute and not failed:
             extra, later, failed = challenge_candidates(SessionLocal, service, **kwargs)
             checks.extend(later)
             if extra == 0 and not failed and any(e.get("status") == "rate_window" for e in later):

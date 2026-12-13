@@ -24,6 +24,7 @@ from app.services.editorial_budget import (
 )
 from app.services.editorial_review import REVIEW_VERSION, assess_shadow
 from app.services.editorial_retrieval import candidate_signal_score
+from app.services.editorial_publication import AUTO_MIN_MEDIA, AUTO_MIN_REPORTS, AUTO_MIN_PERSPECTIVES
 from app.services.editorial_shadow import generate_shadow, select_prompt_input
 from app.services.editorial_storage import (
     generation_is_current, input_digest, save_assessment, save_generation,
@@ -88,19 +89,21 @@ def _identity(stage, story_id, digest, model, version):
 def run_batch(
     session_factory, service, *, execute=False, max_calls=2, scan_limit=8,
     api_key="", model="", base_url="https://api.openai.com/v1",
-    clock=None, sleep=time.sleep,
+    clock=None, sleep=time.sleep, automatic=False,
 ) -> dict:
     if not 1 <= max_calls <= MAX_CALLS_PER_RUN or not 1 <= scan_limit <= 20:
         raise ValueError("editorial batch bounds exceeded")
     if execute and (not api_key or not model):
         raise ValueError("editorial provider configuration missing")
+    min_media = AUTO_MIN_MEDIA if automatic else MIN_INDEPENDENT_MEDIA
+    min_reports = AUTO_MIN_REPORTS if automatic else MIN_ORIGINAL_REPORTS
     events = []
     used = 0
     now = clock or (lambda: datetime.now(UTC))
     with session_factory() as db:
         db.execute(text("SET LOCAL statement_timeout = '20s'"))
-        ids = candidate_ids(db, limit=scan_limit)
         before = calls_reserved_today(db, now=now())
+        ids = [] if execute and before >= DAILY_CALL_LIMIT else candidate_ids(db, limit=scan_limit)
     if execute and before >= DAILY_CALL_LIMIT:
         ids = []
     ids, priority_scores = _prioritize_candidates(session_factory, service, ids)
@@ -162,7 +165,7 @@ def run_batch(
             if row is None:
                 selected = select_prompt_input(current)
                 media, reports = cited_media_counts(selected, {c.claim_id for c in selected.claims})
-                if media < MIN_INDEPENDENT_MEDIA or reports < MIN_ORIGINAL_REPORTS:
+                if media < min_media or reports < min_reports:
                     event(story_id, "insufficient_bounded_input", media=media, reports=reports)
                     continue
                 if not execute:
@@ -209,8 +212,14 @@ def run_batch(
                 continue
             selected = EditorialInput.model_validate(row.selected_input)
             draft = EditorialDraft.model_validate(row.draft)
-            if evaluate_draft(selected, draft).reasons != ["semantic_review_required"]:
+            decision = evaluate_draft(selected, draft)
+            if decision.reasons != ["semantic_review_required"]:
                 event(story_id, "structural_gate_rejected", generation_id=str(row.id))
+                continue
+            if automatic and (decision.independent_media < min_media
+                    or decision.original_reports < min_reports
+                    or decision.distinct_perspective_candidates < AUTO_MIN_PERSPECTIVES):
+                event(story_id, "automatic_gate_rejected", generation_id=str(row.id))
                 continue
             with session_factory() as db:
                 if _review_exists(db, row):
@@ -259,6 +268,7 @@ def run_batch(
         after = calls_reserved_today(db, now=now())
     return {
         "mode": "execute" if execute else "dry-run", "publication_enabled": False,
+        "automatic": automatic,
         "max_calls_per_run": max_calls, "daily_call_limit": DAILY_CALL_LIMIT,
         "min_request_interval_seconds": MIN_REQUEST_INTERVAL_SECONDS,
         "reserved_by_run": used, "daily_reserved_before": before,
