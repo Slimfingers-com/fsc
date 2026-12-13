@@ -49,6 +49,8 @@ export type EditorialDraft = {
 export type ReviewCheck = { verdict: "pass" | "fail" | "uncertain"; reason: string };
 export type EditorialDetail = EditorialSummary & {
   current: boolean;
+  current_decision?: null | { eligible: boolean; reasons: string[]; independent_media: number; original_reports: number; distinct_perspective_candidates: number };
+  current_warned_reports?: OriginalReport[];
   model: string;
   draft: EditorialDraft;
   source: { reports: OriginalReport[]; claims: OriginalClaim[] };

@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,7 +12,8 @@ from app.api.story_analysis import service
 from app.db.session import get_db
 from app.models.editorial import EditorialAssessment, EditorialGeneration
 from app.services.editorial_analysis import (
-    EditorialDraft, EditorialInput, PublicationDecision, load_editorial_input,
+    EditorialDraft, EditorialInput, PublicationDecision, OriginalReport,
+    evaluate_draft, load_editorial_input,
 )
 from app.services.editorial_review import ReviewReport
 from app.services.editorial_storage import generation_is_current
@@ -42,6 +43,8 @@ class EditorialSummaryRead(BaseModel):
 
 class EditorialDetailRead(EditorialSummaryRead):
     current: bool
+    current_decision: PublicationDecision | None = None
+    current_warned_reports: list[OriginalReport] = Field(default_factory=list)
     model: str
     decision: PublicationDecision
     source: EditorialInput
@@ -87,12 +90,21 @@ def get_generation(generation_id: UUID, response: Response, db: Session = Depend
         raise HTTPException(404, "Editorial generation not found")
     review = latest_review(db, row)
     current_input = load_editorial_input(db, story_id=row.story_id, service=service)
+    draft = EditorialDraft.model_validate(row.draft)
+    stored_source = EditorialInput.model_validate(row.selected_input)
+    # Diagnostic only: do not attach the historical trusted review digest to
+    # current evidence. The persisted input/draft and assessment stay immutable.
+    current_decision = evaluate_draft(current_input, draft) if current_input else None
+    stored_ids = {report.article_id for report in stored_source.reports}
+    warned = [report for report in current_input.reports
+              if report.article_id in stored_ids and report.dependency_warnings] if current_input else []
     return EditorialDetailRead(
         **summary(row, review).model_dump(),
         current=generation_is_current(row, current_input), model=row.model,
+        current_decision=current_decision, current_warned_reports=warned,
         decision=PublicationDecision.model_validate(row.decision),
-        source=EditorialInput.model_validate(row.selected_input),
-        draft=EditorialDraft.model_validate(row.draft),
+        source=stored_source,
+        draft=draft,
         review=EditorialReviewRead(
             passed=review.passed, model=review.reviewer_model, version=review.reviewer_version,
             created_at=review.created_at, report=ReviewReport.model_validate(review.report),
