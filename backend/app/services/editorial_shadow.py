@@ -34,6 +34,9 @@ Ausgewogenheit. Nenne Originalquellen nicht als unabhängig, nur weil sie
 unterschiedliche Namen haben. Primärquellen und Interessenvertretungen sind
 Belege, keine zusätzlichen unabhängigen Medien. Keine Wahrheitsnoten.
 Nutze kurze, verständliche Zusammenfassung und quellenübergreifende Einordnung.
+Strebe bei ausreichendem Material 10–30 unabhängige Medien, 20–50 relevante
+Originalberichte und 4–8 wirklich unterschiedliche Perspektiven an. Keine
+unnötigen Referenzen oder künstlichen Perspektiven zur Erfüllung einer Zahl.
 Keine URLs und keine Claim-IDs in sichtbaren Texten; Referenzen ausschließlich
 im Feld claim_ids. Nutze exakt die vorgegebenen kurzen CLM-Referenzen. selection_reason und title sind kurze reine deutsche Texte.
 Verwende konkrete belegte Sachverhalte statt weiter gefasster Sammelbegriffe.

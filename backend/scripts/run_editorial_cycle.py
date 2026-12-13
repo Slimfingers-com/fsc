@@ -2,6 +2,7 @@
 import argparse
 from datetime import UTC, datetime, timedelta
 import json
+import time
 
 from sqlalchemy import select, text
 
@@ -147,6 +148,17 @@ def main():
     batch = None
     if not failed:
         batch = run_batch(SessionLocal, service, max_calls=2, scan_limit=16, **kwargs)
+        # A newly stored primary review should be challenged before another
+        # ingestion/reclustering cycle can invalidate its exact evidence.
+        # All calls still reserve through the common ledger (max 4/cycle).
+        if args.execute and not any(e["status"] == "batch_stopped_on_provider_failure"
+                                   for e in batch["events"]):
+            extra, later, failed = challenge_candidates(SessionLocal, service, **kwargs)
+            checks.extend(later)
+            if extra == 0 and not failed and any(e.get("status") == "rate_window" for e in later):
+                time.sleep(61.1)
+                _, later, failed = challenge_candidates(SessionLocal, service, **kwargs)
+                checks.extend(later)
     print(json.dumps({"mode": "execute" if args.execute else "dry-run", "checks": checks,
                       "batch": batch, **readiness(SessionLocal, service)}))
     return 0 if not failed else 1
