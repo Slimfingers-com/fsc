@@ -10,6 +10,7 @@ from app.api.coverage import router as coverage_router
 from app.api.consensus import router as consensus_router
 from app.api.claim_relations import router as claim_relations_router
 from app.api.evidence import router as evidence_router
+from app.api.editorial_admin import router as editorial_admin_router
 from app.api.entity_topic import router as entity_topic_router
 from app.api.perspectives import router as perspectives_router
 from app.api.search import router as search_router
@@ -19,6 +20,7 @@ from app.api.story_analysis import router as story_analysis_router
 
 api_router = APIRouter()
 
+api_router.include_router(editorial_admin_router)
 api_router.include_router(article_confirmation_router)
 api_router.include_router(article_provenance_router)
 api_router.include_router(article_provenance_review_router)

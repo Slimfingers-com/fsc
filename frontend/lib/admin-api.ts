@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ProvenanceReviewPage, ProvenanceReviewStatus } from "./types";
+import type { EditorialDetail, EditorialSummary } from "./editorial-types";
 
 const API_URL = (process.env.FSC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 
@@ -52,4 +53,19 @@ export async function updateProvenanceReview(
       body: JSON.stringify({ review_status: reviewStatus }),
     },
   );
+}
+
+
+export async function listEditorialGenerations(): Promise<EditorialSummary[]> {
+  return adminRequest<EditorialSummary[]>("/editorial-admin/generations?limit=20");
+}
+
+export async function getEditorialGeneration(id: string): Promise<EditorialDetail | null> {
+  const response = await fetch(`${API_URL}/editorial-admin/generations/${encodeURIComponent(id)}`, {
+    cache: "no-store",
+    headers: { Accept: "application/json", "X-FSC-Admin-Key": adminKey() },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Editorial backend request failed: HTTP ${response.status}`);
+  return await response.json() as EditorialDetail;
 }

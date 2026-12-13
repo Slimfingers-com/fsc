@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import "./globals.css";
+import "./editorial-preview.css";
 
 export const metadata: Metadata = {
   title: { default: "FSC", template: "%s · FSC" },

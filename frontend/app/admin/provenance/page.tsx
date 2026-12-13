@@ -37,7 +37,10 @@ export default async function ProvenanceReviewPage({ searchParams }: Props) {
           <h1>Provenance Review</h1>
           <p className="lead compact">{result.total} Einträge mit Status {status}.</p>
         </div>
-        <AdminSignOutButton />
+        <div className="card-actions">
+          <Link className="button secondary" href="/admin/editorial">Analyse-Vorschau</Link>
+          <AdminSignOutButton />
+        </div>
       </div>
       <nav className="admin-tabs" aria-label="Review-Status">
         {statuses.map((item) => (
