@@ -1,7 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import OperationalError
 
 from app.enums.article_identity_type import ArticleIdentityType
 from app.enums.article_pipeline import ArticlePipeline
@@ -342,3 +343,46 @@ def test_runner_skips_expired_lease_without_paid_provider_call(
         )
     assert last_run is not None
     assert last_run.outcome == "lease_lost"
+
+
+def test_false_stale_candidates_have_bounded_rotating_scan(monkeypatch):
+    old_ids = create_committed_articles(8)
+    initial = make_runner(worker_id="initial-false-stale")
+    assert initial.run_pending(limit=8).processed == 8
+    with TestSessionLocal.begin() as db:
+        db.execute(update(Article).where(Article.id.in_(old_ids)).values(
+            updated_at=datetime.now(UTC) + timedelta(days=1)
+        ))
+    create_committed_articles(1)
+    runner = make_runner(worker_id="bounded-false-stale", live_claim_fraction=0.5)
+    monkeypatch.setattr(runner, "DISCOVERY_MAX_PAGES", 2)
+    monkeypatch.setattr(runner, "DISCOVERY_MIN_CANDIDATES", 1)
+    first = runner.run_pending(limit=2)
+    assert first.processed == 1
+    assert first.skipped == 0
+    cursor = runner._backfill_cursor
+    assert cursor is not None
+
+    create_committed_articles(1)
+    second = runner.run_pending(limit=2)
+    assert second.processed == 1
+    assert runner._backfill_cursor is not None
+    assert runner._backfill_cursor > cursor
+
+
+def test_stale_pool_timeout_preserves_live_claims(monkeypatch):
+    create_committed_articles(2)
+    runner = make_runner(worker_id="timeout-backfill", live_claim_fraction=0.5)
+    original = runner._claim_pending_pool
+
+    class Cancelled(Exception):
+        sqlstate = "57014"
+
+    def timeout_stale(db, **kwargs):
+        if kwargs["processed"]:
+            raise OperationalError("statement", {}, Cancelled())
+        return original(db, **kwargs)
+
+    monkeypatch.setattr(runner, "_claim_pending_pool", timeout_stale)
+    result = runner.run_pending(limit=2)
+    assert (result.selected, result.processed, result.skipped, result.failed) == (2, 2, 0, 0)
