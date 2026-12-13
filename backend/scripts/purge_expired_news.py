@@ -7,6 +7,7 @@ historical memberships and provenance in addition to active memberships.
 from __future__ import annotations
 
 import argparse
+import shutil
 import time
 from datetime import UTC, datetime, timedelta
 
@@ -127,6 +128,9 @@ def main() -> int:
     for i in range(args.max_batches if args.execute else 1):
         if time.monotonic() >= deadline:
             break
+        if args.execute and shutil.disk_usage("/app").free < 2 * 1024**3:
+            print("RETENTION_STOP low disk headroom", flush=True)
+            return 1
         with SessionLocal.begin() as db:
             counts = purge_batch(db, cutoff=cutoff, batch=args.batch, execute=args.execute)
         totals = [a + b for a, b in zip(totals, counts)]
