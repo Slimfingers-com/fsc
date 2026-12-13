@@ -20,7 +20,6 @@ def recent_feature_article_ids(
         SELECT sa.article_id
         FROM story_articles sa
         JOIN stories s ON s.id=sa.story_id AND s.deleted_at IS NULL
-        LEFT JOIN story_coverage_summaries c ON c.story_id=s.id AND c.deleted_at IS NULL
         JOIN articles a ON a.id=sa.article_id
         JOIN feeds f ON f.id=a.feed_id
         JOIN sources src ON src.id=f.source_id
@@ -51,21 +50,47 @@ def recent_feature_article_ids(
               ) q
           )))
     """
-    params = {"cutoff": now - timedelta(days=7), "now": now, "limit": limit}
-    if excluded_article_ids:
-        sql += " AND sa.article_id NOT IN :excluded"
-        params["excluded"] = list(excluded_article_ids)
-    # The same source-rich cohort gets prioritized entity extraction and
-    # embeddings. Complete the chain rather than starve these memberships
-    # behind newly arrived singleton stories. Coverage is a ranking hint,
-    # never a matching or publication condition; keep all other candidates.
-    sql += """
-        ORDER BY (COALESCE(c.independent_content_source_count, 0)>=3
-                  AND COALESCE(c.article_count, 0)>=3) DESC,
-                 st.last_processed_at ASC, sa.article_time DESC, sa.article_id
-        LIMIT :limit
+    cutoff = now - timedelta(days=7)
+    excluded = set(excluded_article_ids or ())
+    # Bound source-rich discovery before performing the expensive exact
+    # per-article feature predicates. Do not sort the entire recent corpus.
+    priority = """
+        WITH rich_stories AS MATERIALIZED (
+            SELECT c.story_id
+            FROM story_coverage_summaries c
+            JOIN stories s ON s.id=c.story_id AND s.deleted_at IS NULL
+            WHERE c.deleted_at IS NULL AND c.independent_content_source_count>=3
+              AND c.article_count>=3
+              AND EXISTS (SELECT 1 FROM story_articles sa
+                  WHERE sa.story_id=c.story_id AND sa.deleted_at IS NULL
+                    AND sa.article_time>=:cutoff)
+            ORDER BY c.independent_content_source_count DESC,
+                     c.article_count DESC, c.story_id LIMIT 45
+        )
     """
-    stmt = text(sql)
-    if excluded_article_ids:
-        stmt = stmt.bindparams(bindparam("excluded", expanding=True))
-    return list(db.scalars(stmt, params).all())
+    def find(*, rich: bool, capacity: int):
+        query = sql
+        if rich:
+            query = priority + query.replace(
+                "FROM story_articles sa",
+                "FROM rich_stories r JOIN story_articles sa ON sa.story_id=r.story_id",
+                1,
+            )
+        params = {"cutoff": cutoff, "now": now, "limit": capacity}
+        if excluded:
+            query += " AND sa.article_id NOT IN :excluded"
+            params["excluded"] = list(excluded)
+        # Keep the existing indexed recency order for the general fallback.
+        query += (" ORDER BY st.last_processed_at ASC, sa.article_time DESC, sa.article_id"
+                  if rich else " ORDER BY sa.article_time DESC, sa.article_id")
+        query += " LIMIT :limit"
+        stmt = text(query)
+        if excluded:
+            stmt = stmt.bindparams(bindparam("excluded", expanding=True))
+        return list(db.scalars(stmt, params).all())
+
+    selected = find(rich=True, capacity=limit)
+    if len(selected) < limit:
+        excluded.update(selected)
+        selected.extend(find(rich=False, capacity=limit-len(selected)))
+    return selected

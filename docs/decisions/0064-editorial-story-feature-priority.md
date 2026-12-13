@@ -13,3 +13,6 @@ current claim vectors, with the same model/hash/confidence/nonempty
 conditions and stable ordering as the signal loader. A freshly embedded
 fifth irrelevant claim should not permanently consume candidate discovery.
 No matching threshold, paid call, state identity or publication rule changes.
+
+Bound the source-rich cohort to 45 stories before evaluating per-article predicates;
+fall back to the original indexed recent order. Avoid a full recent-corpus sort.
