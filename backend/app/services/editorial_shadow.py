@@ -45,7 +45,8 @@ def select_prompt_input(source: EditorialInput, *, max_characters: int = 24000) 
     """Round-robin across source families and articles, within a hard size cap."""
     if not 4000 <= max_characters <= 60000:
         raise ValueError("max_characters must be 4000..60000")
-    reports = {report.article_id: report for report in source.reports}
+    reports = {report.article_id: report for report in source.reports
+               if not report.dependency_warnings}
     queues = defaultdict(deque)
     by_article = defaultdict(deque)
     for claim in source.claims:

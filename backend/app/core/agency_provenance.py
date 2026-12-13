@@ -24,7 +24,7 @@ _AGENCY_ALIASES = {
     },
     "pa-media": {"pa media", "press association"},
     "reuters": {"reuters"},
-    "associated-press": {"ap", "ap news", "associated press"},
+    "associated-press": {"ap", "ap news", "associated press", "the associated press"},
     "afp": {"afp", "agence france presse"},
     "regiocast-nachrichten": {
         "regiocast nachrichten",
@@ -109,3 +109,22 @@ def detect_agency_provenance(
         )
 
     return None
+
+
+# Strong dateline only: beginning of the article, a bounded location label,
+# parenthesized explicit agency abbreviation, followed by a dateline dash.
+# A reference to an agency elsewhere in an article is not a wire credit.
+_DATELINE = re.compile(
+    r"^\s*(?:[^\n()]{1,75}\s+)?\((AP|AFP|Reuters|dpa|APA|SDA|dts)\)\s*[-–—]",
+    re.IGNORECASE,
+)
+
+
+def detect_agency_dateline(text: str | None) -> str | None:
+    match = _DATELINE.match((text or "")[:160])
+    if not match:
+        return None
+    abbreviation = match.group(1).casefold()
+    if abbreviation == "sda":
+        return "keystone-sda"
+    return _match_agency(abbreviation)

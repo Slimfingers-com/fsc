@@ -35,7 +35,7 @@ def claim_order_key(claim: OriginalClaim) -> tuple:
 
 
 def candidate_signal_score(source: EditorialInput) -> tuple[int, int, int]:
-    reports = {r.article_id: r for r in source.reports if r.confirmation_role == "editorial"}
+    reports = {r.article_id: r for r in source.reports if r.confirmation_role == "editorial" and not r.dependency_warnings}
     families, attributed, groups = set(), set(), set()
     for claim in source.claims:
         report = reports.get(claim.article_id)

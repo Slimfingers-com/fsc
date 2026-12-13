@@ -56,6 +56,9 @@ export function EditorialContent({ draft, source, sidebar, internal = false }: P
               return <article className="statement-card" id={`original-${number}`} key={number}>
                 <p className="eyebrow">[{number}] · {report.source_name} · {report.country ?? "Land unbekannt"} · {report.language ?? "Sprache unbekannt"}</p>
                 <h3>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{report.title}</a> : report.title}</h3>
+                {internal && !!report.dependency_warnings?.length && <p className="editorial-warning">
+                  Quellenabhängigkeit ungeklärt: {report.dependency_warnings.join(", ")}
+                </p>}
                 <details className="statement-details"><summary>Originalaussagen ({claims.length})</summary>
                   <div className="statement-source-list">{claims.map((claim) =>
                     <div className="statement-source" key={claim.claim_id}>

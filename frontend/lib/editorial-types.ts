@@ -19,6 +19,7 @@ export type OriginalReport = {
   url: string;
   confirmation_role: string;
   independence_key: string;
+  dependency_warnings?: string[];
 };
 
 export type OriginalClaim = {
