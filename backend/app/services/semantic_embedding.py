@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, or_, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.enums.article_pipeline import ArticlePipeline
@@ -319,6 +321,9 @@ class SemanticEmbeddingService:
 
 
 class SemanticEmbeddingRunner:
+    DISCOVERY_MAX_PAGES = 3
+    DISCOVERY_MIN_CANDIDATES = 25
+
     def __init__(
         self,
         session_factory: sessionmaker[Session],
@@ -355,6 +360,7 @@ class SemanticEmbeddingRunner:
         self.live_claim_fraction = live_claim_fraction
         self.worker_id = worker_id or str(uuid4())
         self.clock = clock or (lambda: datetime.now(UTC))
+        self._backfill_cursor: tuple[datetime, UUID] | None = None
 
     def _eligible_article(
         self,
@@ -398,8 +404,11 @@ class SemanticEmbeddingRunner:
         claims: list[ArticleProcessingClaim] = []
         excluded_article_ids = excluded_article_ids or set()
         page_size = max(100, limit * 4)
-        last_created_at = None
-        last_article_id = None
+        last_created_at, last_article_id = (
+            self._backfill_cursor if processed and self._backfill_cursor else (None, None)
+        )
+        deadline = time.monotonic() + min(45, self.claim_ttl_seconds / 4)
+        pages = 0
 
         state_join = and_(
             ArticleProcessingState.article_id == Article.id,
@@ -408,7 +417,10 @@ class SemanticEmbeddingRunner:
             ArticleProcessingState.deleted_at.is_(None),
         )
 
-        while len(claims) < limit:
+        while (len(claims) < limit and pages < self.DISCOVERY_MAX_PAGES
+               and time.monotonic() < deadline):
+            pages += 1
+            now = self.clock()
             conditions = [
                 Article.deleted_at.is_(None),
                 Article.normalized_at.is_not(None),
@@ -417,6 +429,10 @@ class SemanticEmbeddingRunner:
                 Feed.active.is_(True),
                 Source.deleted_at.is_(None),
                 Source.active.is_(True),
+                or_(ArticleProcessingState.retry_after.is_(None),
+                    ArticleProcessingState.retry_after <= now),
+                or_(ArticleProcessingState.claim_expires_at.is_(None),
+                    ArticleProcessingState.claim_expires_at <= now),
             ]
 
             if processed:
@@ -510,10 +526,16 @@ class SemanticEmbeddingRunner:
                 ).tuples()
             )
             if not article_keys:
+                if processed:
+                    self._backfill_cursor = None
                 break
 
             remaining = limit - len(claims)
-            candidate_keys = article_keys[:remaining]
+            # Inspect a bounded page of potential stale entries, not just
+            # 'remaining'. Unrelated updated_at changes can keep the exact
+            # embedding input hash current. Repeating full SQL sorts for five
+            # such rows at a time starved the live queue in production.
+            candidate_keys = article_keys[:max(remaining, self.DISCOVERY_MIN_CANDIDATES)]
             candidate_ids = [
                 article_id
                 for article_id, _ in candidate_keys
@@ -541,29 +563,56 @@ class SemanticEmbeddingRunner:
                 )
                 for article in candidate_articles
             ]
+            claimed_at = self.clock()
             claims.extend(
                 self.processing_repository.claim_candidates(
                     db,
                     pipeline=ArticlePipeline.SEMANTIC_EMBEDDING.value,
                     candidates=candidates,
                     worker_id=self.worker_id,
-                    now=now,
+                    now=claimed_at,
                     claim_expires_at=(
-                        now
+                        claimed_at
                         + timedelta(seconds=self.claim_ttl_seconds)
                     ),
                     limit=remaining,
+                    preserve_candidate_order=True,
                 )
             )
 
             last_article_id, last_created_at = candidate_keys[-1]
+            if processed:
+                self._backfill_cursor = (last_created_at, last_article_id)
             if (
                 len(article_keys) < page_size
                 and len(candidate_keys) == len(article_keys)
             ):
+                if processed:
+                    self._backfill_cursor = None
                 break
 
         return claims
+
+    def _try_claim_pending_pool(self, db: Session, **kwargs) -> list[ArticleProcessingClaim]:
+        # A slow stale-pool SQL statement must not roll back already acquired
+        # live claims or keep them waiting until their leases expire.
+        cursor = self._backfill_cursor
+        try:
+            with db.begin_nested():
+                previous_timeout = db.scalar(text("SHOW statement_timeout"))
+                timeout_ms = max(1, int(min(30, self.claim_ttl_seconds / 4) * 1000))
+                db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                           {"value": f"{timeout_ms}ms"})
+                claims = self._claim_pending_pool(db, **kwargs)
+                db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                           {"value": previous_timeout})
+                return claims
+        except OperationalError as exc:
+            self._backfill_cursor = cursor
+            if getattr(exc.orig, "sqlstate", None) != "57014":
+                raise
+            logger.warning("Semantic discovery pool timed out; preserving other claims")
+            return []
 
     def _claim_pending(
         self,
@@ -584,7 +633,7 @@ class SemanticEmbeddingRunner:
             )
         )
 
-        claims = self._claim_pending_pool(
+        claims = self._try_claim_pending_pool(
             db,
             limit=live_limit,
             now=now,
@@ -596,7 +645,7 @@ class SemanticEmbeddingRunner:
         }
 
         backfill_limit = limit - len(claims)
-        backfill_claims = self._claim_pending_pool(
+        backfill_claims = self._try_claim_pending_pool(
             db,
             limit=backfill_limit,
             now=now,
@@ -612,7 +661,7 @@ class SemanticEmbeddingRunner:
         remaining = limit - len(claims)
         if remaining > 0:
             claims.extend(
-                self._claim_pending_pool(
+                self._try_claim_pending_pool(
                     db,
                     limit=remaining,
                     now=now,
