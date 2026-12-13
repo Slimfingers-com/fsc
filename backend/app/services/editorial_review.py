@@ -12,6 +12,7 @@ from app.services.editorial_analysis import (
 )
 
 REVIEW_VERSION = "2"
+CHALLENGE_VERSION = "2-challenge-v1"
 Verdict = Literal["pass", "fail", "uncertain"]
 SECTION_NAMES = ("summary", "common_ground", "perspectives", "differences",
                  "open_questions", "international_comparison")
@@ -101,7 +102,7 @@ aus Höflichkeit. Beurteile nicht die tatsächliche Wahrheit außerhalb des Mate
 def assess_shadow(
     source: EditorialInput, draft: EditorialDraft, *, api_key: str, model: str,
     base_url: str = "https://api.openai.com/v1", timeout_seconds: float = 90,
-    max_output_tokens: int = 4000,
+    max_output_tokens: int = 4000, challenge: bool = False,
 ) -> tuple[ReviewReport, dict]:
     decision = evaluate_draft(source, draft)
     if decision.reasons != ["semantic_review_required"]:
@@ -124,7 +125,13 @@ def assess_shadow(
             "model": model, "store": False,
             "reasoning": {"effort": "low"},
             "max_output_tokens": max_output_tokens,
-            "input": [{"role": "system", "content": PROMPT},
+            "input": [{"role": "system", "content": PROMPT + (
+                          "\nSeparate zweite Gegenprüfung: Suche gezielt nach plausiblen "
+                          "alternativen Ereigniszuordnungen, Agentur-Doppelzählungen, "
+                          "bloßen Sprecherwechseln statt Gegenpositionen und unbelegten "
+                          "Verallgemeinerungen. Ein überzeugend formulierter Text ist "
+                          "kein Beleg. Kein Zugriff auf das erste Prüfergebnis."
+                          if challenge else "")},
                       {"role": "user", "content": data}],
             "text": {"format": {"type": "json_schema", "name": "editorial_review",
                                 "strict": True, "schema": ReviewReport.model_json_schema()}},
@@ -151,11 +158,12 @@ def assess_shadow(
 
 
 def assessment_record(source: EditorialInput, draft: EditorialDraft,
-                      report: ReviewReport, *, model: str, usage: dict) -> dict:
+                      report: ReviewReport, *, model: str, usage: dict,
+                      challenge: bool = False) -> dict:
     return {
         "review_digest": review_digest(source, draft),
         "reviewer_model": model,
-        "reviewer_version": REVIEW_VERSION,
+        "reviewer_version": CHALLENGE_VERSION if challenge else REVIEW_VERSION,
         "passed": review_passes(draft, report),
         "report": report.model_dump(mode="json"),
         "usage": usage,
