@@ -59,7 +59,7 @@ timeout 150 "${compose[@]}" up -d --no-deps --no-build backend frontend
 ready=0
 for attempt in $(seq 1 8); do
   if curl -fsS --max-time 10 http://127.0.0.1:8000/editorial/generations | python3 -c 'import sys,json; d=json.load(sys.stdin); assert not d["incomplete"] and len(d["items"]) >= 3' \
-    && curl -fsS --max-time 12 https://fsc.eu/ | grep -q 'id="editorial-public-home"'; then
+    && curl -fsS --max-time 12 https://fsc.eu/ | grep 'id="editorial-public-home"' >/dev/null; then
     ready=1
     break
   fi

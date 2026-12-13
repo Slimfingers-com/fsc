@@ -115,7 +115,8 @@ def _valid_url(value: str | None) -> bool:
 
 
 def candidate_ids(
-    db: Session, *, limit: int = 20, recent_days: int = 7
+    db: Session, *, limit: int = 20, recent_days: int = 7,
+    min_media: int = MIN_INDEPENDENT_MEDIA, min_reports: int = MIN_ORIGINAL_REPORTS,
 ) -> list[UUID]:
     """Cheap quantitative prefilter, not a publication decision.
 
@@ -125,6 +126,8 @@ def candidate_ids(
     """
     if not 1 <= limit <= 100 or not 1 <= recent_days <= 30:
         raise ValueError("invalid candidate bounds")
+    if min_media < MIN_INDEPENDENT_MEDIA or min_reports < MIN_ORIGINAL_REPORTS:
+        raise ValueError("candidate minima cannot be lowered")
     cutoff = datetime.now(UTC) - timedelta(days=recent_days)
     summary = StoryCoverageSummary
     return list(db.scalars(
@@ -133,8 +136,8 @@ def candidate_ids(
         .where(
             Story.deleted_at.is_(None),
             summary.deleted_at.is_(None),
-            summary.independent_content_source_count >= MIN_INDEPENDENT_MEDIA,
-            summary.article_count >= MIN_ORIGINAL_REPORTS,
+            summary.independent_content_source_count >= min_media,
+            summary.article_count >= min_reports,
             exists(select(StoryArticle.id).where(
                 StoryArticle.story_id == Story.id,
                 StoryArticle.deleted_at.is_(None),

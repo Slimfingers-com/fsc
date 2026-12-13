@@ -171,3 +171,31 @@ def test_provider_http_error_stops_batch_and_records_status(monkeypatch):
     with TestSessionLocal() as db:
         attempt = db.scalar(select(EditorialAttempt))
         assert attempt.status == "failed" and attempt.error_code == "HTTP_429"
+
+
+def test_auto_batch_does_not_spend_on_input_below_auto_minima(monkeypatch):
+    source, draft, calls = setup_batch(monkeypatch)
+    result = run_batch(TestSessionLocal, None, automatic=True, execute=True,
+                       api_key="test-key", model="test")
+    assert result["reserved_by_run"] == 0
+    assert result["events"][0]["status"] == "insufficient_bounded_input"
+    assert calls == []
+
+
+def test_auto_batch_does_not_review_draft_below_auto_minima(monkeypatch):
+    source, draft, calls = setup_batch(monkeypatch)
+    from copy import deepcopy
+    for i in range(8, 12):
+        report = deepcopy(source.reports[0])
+        report.article_id = f"a{i}"
+        report.url = f"https://example.org/{i}"
+        report.independence_key = f"family{i}"
+        source.reports.append(report)
+        claim = deepcopy(source.claims[0])
+        claim.article_id, claim.claim_id = f"a{i}", f"c{i}"
+        source.claims.append(claim)
+    result = run_batch(TestSessionLocal, None, automatic=True, execute=True,
+                       api_key="test-key", model="test")
+    assert result["reserved_by_run"] == 1
+    assert calls == ["generate"]
+    assert result["events"][-1]["status"] == "automatic_minima_not_met"
