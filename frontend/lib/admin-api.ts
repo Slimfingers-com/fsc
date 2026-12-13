@@ -30,11 +30,13 @@ export async function listProvenanceReviewQueue(
   status: ProvenanceReviewStatus,
   offset: number,
   limit = 25,
+  editorialOnly = false,
 ): Promise<ProvenanceReviewPage> {
   const params = new URLSearchParams({
     review_status: status,
     offset: String(offset),
     limit: String(limit),
+    editorial_only: String(editorialOnly),
   });
   return adminRequest<ProvenanceReviewPage>(
     `/article-provenance/review-queue?${params.toString()}`,

@@ -165,6 +165,7 @@ export type ProvenanceReviewItem = {
   article_title: string | null;
   article_url: string | null;
   article_author: string | null;
+  article_lead?: string | null;
   article_published_at: string | null;
   publisher_source_id: string;
   publisher_source_name: string;

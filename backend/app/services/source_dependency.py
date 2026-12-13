@@ -62,6 +62,7 @@ class SourceDependencyService:
         created_from: datetime | None,
         limit: int,
         offset: int,
+        editorial_only: bool = False,
     ) -> ArticleProvenanceReviewPage:
         total, rows = self.repository.list_article_provenance_review_queue(
             db,
@@ -74,6 +75,7 @@ class SourceDependencyService:
             created_from=created_from,
             limit=limit,
             offset=offset,
+            editorial_only=editorial_only,
         )
         items = [
             ArticleProvenanceReviewItem(
@@ -82,6 +84,7 @@ class SourceDependencyService:
                 article_title=article.title,
                 article_url=article.link,
                 article_author=article.author,
+                article_lead=(article.normalized_text or "")[:400] or None,
                 article_published_at=article.published_at,
                 publisher_source_id=publisher.id,
                 publisher_source_name=publisher.name,

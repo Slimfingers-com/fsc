@@ -444,3 +444,36 @@ def test_article_provenance_rejected_candidate_leaves_default_queue(
         item["provenance_id"] == provenance_id
         for item in rejected.json()["items"]
     )
+
+
+def test_editorial_provenance_scope_excludes_unrelated_pending_candidates(client, db):
+    from datetime import UTC, datetime, timedelta
+    from app.models.story import StoryArticle
+    from tests.coverage_helpers import build_complete_analysis_story
+
+    data = build_complete_analysis_story(db, specs=[
+        {"source_type": SourceType.NEWS, "claim_text": f"Report {i}.",
+         "ownership": f"Owner {i}"}
+        for i in range(8)
+    ])
+    _, unrelated = make_article(db, "Unrelated Publisher", "unrelated-scope")
+    upstream, _ = make_article(db, "Scope Agency", "scope-agency")
+    recent, old = data["articles"][:2]
+    recent.normalized_text = "Explicit agency credit. " + "x" * 500
+    membership = db.query(StoryArticle).filter_by(article_id=old.id).one()
+    membership.article_time = datetime.now(UTC) - timedelta(days=8)
+    db.commit()
+
+    for article in [recent, old, unrelated]:
+        result = client.post(f"/articles/{article.id}/provenance", headers=ADMIN_HEADERS,
+            json={"upstream_source_id": str(upstream.id), "relation_kind": "supplied_by"})
+        assert result.status_code == 201
+    url = "/article-provenance/review-queue"
+    assert client.get(url, headers=ADMIN_HEADERS).json()["total"] == 3
+    result = client.get(url, headers=ADMIN_HEADERS, params={"editorial_only": True})
+    assert result.status_code == 200
+    assert result.json()["total"] == 1
+    item = result.json()["items"][0]
+    assert item["article_id"] == str(recent.id)
+    assert len(item["article_lead"]) == 400
+    assert item["review_status"] == "pending"
