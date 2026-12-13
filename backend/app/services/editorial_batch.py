@@ -23,12 +23,40 @@ from app.services.editorial_budget import (
     calls_reserved_today, finish_call, next_reservation_at, reserve_call,
 )
 from app.services.editorial_review import REVIEW_VERSION, assess_shadow
+from app.services.editorial_retrieval import candidate_signal_score
 from app.services.editorial_shadow import generate_shadow, select_prompt_input
 from app.services.editorial_storage import (
     generation_is_current, input_digest, save_assessment, save_generation,
 )
 
-GENERATION_VERSION = "1"
+GENERATION_VERSION = "2"
+PREFLIGHT_SECONDS = 15
+
+
+def _prioritize_candidates(session_factory, service, ids):
+    """Bounded, unpaid ranking. Unknown or signal-poor stories stay eligible.
+
+    Use a short separate transaction per candidate; normal processing reloads
+    the current snapshot before reservation and checks it after the provider.
+    """
+    deadline = time.monotonic() + PREFLIGHT_SECONDS
+    scores = {}
+    for story_id in ids:
+        if time.monotonic() >= deadline:
+            break
+        try:
+            with session_factory() as db:
+                db.execute(text("SET LOCAL statement_timeout = '2s'"))
+                source = load_editorial_input(db, story_id=story_id, service=service)
+                if source is not None:
+                    scores[story_id] = candidate_signal_score(source)
+        except Exception:
+            # Ranking is best-effort; normal candidate checks still handle
+            # unavailable data and report errors. No publication decision here.
+            continue
+    ranked = sorted(ids, key=lambda sid: scores.get(sid, (0, 0, 0)), reverse=True)
+    return ranked, scores
+
 
 
 def _read_current(db, story_id, service):
@@ -73,6 +101,7 @@ def run_batch(
         db.execute(text("SET LOCAL statement_timeout = '20s'"))
         ids = candidate_ids(db, limit=scan_limit)
         before = calls_reserved_today(db, now=now())
+    ids, priority_scores = _prioritize_candidates(session_factory, service, ids)
 
     def event(story_id, status, **extra):
         events.append({"story_id": str(story_id), "status": status, **extra})
@@ -135,7 +164,8 @@ def run_batch(
                     event(story_id, "insufficient_bounded_input", media=media, reports=reports)
                     continue
                 if not execute:
-                    event(story_id, "generation_candidate", media=media, reports=reports)
+                    event(story_id, "generation_candidate", media=media, reports=reports,
+                          position_signals=list(priority_scores.get(story_id, (0, 0, 0))))
                     continue
                 digest = input_digest(current)
                 attempt_id, reason = reserve(story_id, "generate", digest, GENERATION_VERSION)

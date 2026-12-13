@@ -44,3 +44,12 @@ def test_audit_ranks_candidates_and_never_calls_them_merges():
     assert output["shadow_only"]
     assert output["cross_language_pairs_above_threshold"] == 1
     assert output["review_candidates"][0][0]["similarity"] == 1
+
+
+def test_sql_sample_allows_multiple_distinct_groups_per_source_with_round_robin():
+    from scripts.audit_cross_language_story_pairs import SAMPLE_SQL
+    assert "DISTINCT ON (a.language_code, f.source_id, g.id)" in SAMPLE_SQL
+    assert "PARTITION BY language, source_id" in SAMPLE_SQL
+    assert "ORDER BY source_rank, confidence DESC" in SAMPLE_SQL
+    assert "WHERE source_rank <= 3" in SAMPLE_SQL
+    assert "ac.semantic_input_hash = ac.claim_hash" in SAMPLE_SQL
