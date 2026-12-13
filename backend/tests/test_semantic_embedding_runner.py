@@ -4,6 +4,8 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 
+from app.analysis.provider import TextPart
+from app.models.claim import ArticleClaim
 from app.enums.article_identity_type import ArticleIdentityType
 from app.enums.article_pipeline import ArticlePipeline
 from app.enums.source_type import SourceType
@@ -37,6 +39,7 @@ def create_committed_articles(
     count: int,
     *,
     created_at: datetime | None = None,
+    with_claims: bool = True,
 ) -> list:
     token = uuid4().hex
     now = created_at or datetime.now(UTC)
@@ -74,6 +77,28 @@ def create_committed_articles(
         ]
         db.add_all(articles)
         db.flush()
+        if with_claims:
+            for article in articles:
+                run = ArticleProcessingRun(
+                    article_id=article.id, processing_state_id=None,
+                    pipeline=ArticlePipeline.CLAIM_EXTRACTION.value,
+                    input_hash=uuid4().hex * 2, provider="test",
+                    provider_version="1", configuration_version="1",
+                    worker_id="test", attempt_number=1, started_at=now,
+                    finished_at=now, outcome="succeeded",
+                )
+                db.add(run)
+                db.flush()
+                body = article.normalized_text
+                db.add(ArticleClaim(
+                    article_id=article.id, processing_run_id=run.id,
+                    claim_text=body, normalized_claim=body.casefold(),
+                    claim_hash=uuid4().hex * 2, text_source=TextPart.BODY,
+                    start_offset=0, end_offset=len(body), sentence_index=0,
+                    confidence=0.9, extraction_provider="test",
+                    extraction_version="1", extracted_at=now,
+                ))
+            db.flush()
         return [article.id for article in articles]
 
 
@@ -386,3 +411,28 @@ def test_stale_pool_timeout_preserves_live_claims(monkeypatch):
     monkeypatch.setattr(runner, "_claim_pending_pool", timeout_stale)
     result = runner.run_pending(limit=2)
     assert (result.selected, result.processed, result.skipped, result.failed) == (2, 2, 0, 0)
+
+
+def test_claim_only_runner_skips_newer_articles_without_active_claims():
+    article_id = create_committed_articles(1)[0]
+    empty_ids = create_committed_articles(5, with_claims=False)
+    runner = make_runner(worker_id="claim-only-real-work")
+    result = runner.run_pending(limit=4)
+    assert (result.selected, result.processed, result.failed) == (1, 1, 0)
+    with TestSessionLocal() as db:
+        claim = db.scalar(select(ArticleClaim).where(ArticleClaim.article_id == article_id))
+        assert claim.semantic_embedding == [1.0, 0.0]
+        state_ids = set(db.scalars(select(ArticleProcessingState.article_id).where(
+            ArticleProcessingState.pipeline == ArticlePipeline.SEMANTIC_EMBEDDING.value
+        )))
+        assert state_ids == {article_id}
+        assert not state_ids.intersection(empty_ids)
+
+
+def test_claim_only_runner_excludes_soft_deleted_claims():
+    article_id = create_committed_articles(1)[0]
+    with TestSessionLocal.begin() as db:
+        db.execute(update(ArticleClaim).where(ArticleClaim.article_id == article_id)
+                   .values(deleted_at=datetime.now(UTC)))
+    result = make_runner(worker_id="no-active-claim").run_pending(limit=2)
+    assert result.selected == 0
