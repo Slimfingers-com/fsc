@@ -53,3 +53,21 @@ def test_sql_sample_allows_multiple_distinct_groups_per_source_with_round_robin(
     assert "ORDER BY source_rank, confidence DESC" in SAMPLE_SQL
     assert "WHERE source_rank <= 3" in SAMPLE_SQL
     assert "ac.semantic_input_hash = ac.claim_hash" in SAMPLE_SQL
+
+
+def test_family_aware_audit_does_not_count_syndication_or_unresolved_sources():
+    a = sample("a", "de", family_key="wire")
+    b = sample("b", "en", family_key="wire")
+    assert ranked_matches([a], [b])
+    assert not ranked_matches([a], [b], distinct_families_only=True)
+    b = replace(b, family_key="editorial-b", dependency_warnings=("pending_provenance:wire",))
+    assert not ranked_matches([a], [b], distinct_families_only=True)
+    b = replace(b, dependency_warnings=())
+    c = sample("c", "de", family_key="editorial-b")
+    d = sample("d", "en", family_key="editorial-d")
+    matches = ranked_matches([a, c], [b, d], distinct_families_only=True)
+    assert len(matches) == 1
+    output = audit([a, b], minimum_score=0.6, limit=1)
+    assert output["cross_language_pairs_above_threshold"] == 1
+    assert output["known_distinct_family_pairs_above_threshold"] == 1
+    assert audit([a, replace(b, family_key="wire")], minimum_score=0.6, limit=1)["known_distinct_family_pairs_above_threshold"] == 0
