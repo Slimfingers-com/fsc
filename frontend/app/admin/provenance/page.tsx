@@ -26,7 +26,8 @@ export default async function ProvenanceReviewPage({ searchParams }: Props) {
     ? rawStatus as ProvenanceReviewStatus : "pending";
   const page = Math.max(1, Number.parseInt(one(raw.page) ?? "1", 10) || 1);
   const limit = 25;
-  const result = await listProvenanceReviewQueue(status, (page - 1) * limit, limit);
+  const scope = one(raw.scope) === "all" ? "all" : "editorial";
+  const result = await listProvenanceReviewQueue(status, (page - 1) * limit, limit, scope === "editorial");
   const pages = Math.max(1, Math.ceil(result.total / limit));
 
   return (
@@ -34,8 +35,9 @@ export default async function ProvenanceReviewPage({ searchParams }: Props) {
       <div className="section-heading">
         <div>
           <p className="eyebrow">Administration</p>
-          <h1>Provenance Review</h1>
+          <h1>Quellenabhängigkeiten prüfen</h1>
           <p className="lead compact">{result.total} Einträge mit Status {status}.</p>
+          <p>Aktuelle Debatten zuerst: Agenturhinweise prüfen, ohne ihre Unabhängigkeit automatisch zu bestätigen.</p>
         </div>
         <div className="card-actions">
           <Link className="button secondary" href="/admin/editorial">Analyse-Vorschau</Link>
@@ -44,10 +46,14 @@ export default async function ProvenanceReviewPage({ searchParams }: Props) {
       </div>
       <nav className="admin-tabs" aria-label="Review-Status">
         {statuses.map((item) => (
-          <Link key={item} className={item === status ? "active" : ""} href={`/admin/provenance?status=${item}`}>
+          <Link key={item} className={item === status ? "active" : ""} href={`/admin/provenance?status=${item}&scope=${scope}`}>
             {item}
           </Link>
         ))}
+      </nav>
+      <nav className="admin-tabs" aria-label="Prüfbereich">
+        <Link className={scope === "editorial" ? "active" : ""} href={`/admin/provenance?status=${status}&scope=editorial`}>Aktuelle Analysekandidaten</Link>
+        <Link className={scope === "all" ? "active" : ""} href={`/admin/provenance?status=${status}&scope=all`}>Alle Artikel</Link>
       </nav>
       <div className="stack">
         {result.items.map((item) => {
@@ -67,6 +73,7 @@ export default async function ProvenanceReviewPage({ searchParams }: Props) {
               <span>{item.article_published_at ? new Date(item.article_published_at).toLocaleString("de-DE") : "Datum unbekannt"}</span>
             </div>
             {item.notes ? <p>{item.notes}</p> : null}
+            {item.article_lead && <details><summary>Gespeicherter Artikelanfang zur Prüfung</summary><p>{item.article_lead}</p></details>}
             <div className="card-actions">
               {articleUrl ? <a className="button secondary" href={articleUrl} target="_blank" rel="noreferrer">Original öffnen</a> : null}
               {statuses.filter((target) => target !== item.review_status).map((target) => (
@@ -84,9 +91,9 @@ export default async function ProvenanceReviewPage({ searchParams }: Props) {
         {result.items.length === 0 ? <div className="empty">Keine Einträge.</div> : null}
       </div>
       <div className="pagination">
-        {page > 1 ? <Link className="button secondary" href={`/admin/provenance?status=${status}&page=${page - 1}`}>Zurück</Link> : <span />}
+        {page > 1 ? <Link className="button secondary" href={`/admin/provenance?status=${status}&scope=${scope}&page=${page - 1}`}>Zurück</Link> : <span />}
         <span>Seite {page} von {pages}</span>
-        {page < pages ? <Link className="button secondary" href={`/admin/provenance?status=${status}&page=${page + 1}`}>Weiter</Link> : <span />}
+        {page < pages ? <Link className="button secondary" href={`/admin/provenance?status=${status}&scope=${scope}&page=${page + 1}`}>Weiter</Link> : <span />}
       </div>
     </section>
   );

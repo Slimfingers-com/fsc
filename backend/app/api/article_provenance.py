@@ -47,6 +47,7 @@ def list_article_provenance_review_queue(
     relation_kind: ArticleProvenanceKind | None = None,
     min_confidence: float | None = Query(default=None, ge=0, le=1),
     created_from: datetime | None = None,
+    editorial_only: bool = False,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
@@ -63,6 +64,7 @@ def list_article_provenance_review_queue(
         created_from=created_from,
         limit=limit,
         offset=offset,
+        editorial_only=editorial_only,
     )
 
 

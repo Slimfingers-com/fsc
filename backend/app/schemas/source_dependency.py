@@ -86,6 +86,7 @@ class ArticleProvenanceReviewItem(BaseModel):
     article_title: str | None
     article_url: str | None
     article_author: str | None
+    article_lead: str | None = None
     article_published_at: datetime | None
     publisher_source_id: UUID
     publisher_source_name: str

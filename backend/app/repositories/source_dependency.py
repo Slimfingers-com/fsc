@@ -1,10 +1,12 @@
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.models.article import Article
+from app.models.story import Story, StoryArticle
+from app.models.coverage import StoryCoverageSummary
 from app.models.feed import Feed
 from app.models.source import Source
 from sqlalchemy.orm import Session, aliased
@@ -234,6 +236,7 @@ class SourceDependencyRepository:
         created_from: datetime | None,
         limit: int,
         offset: int,
+        editorial_only: bool = False,
     ):
         publisher_source = aliased(Source)
         upstream_source = aliased(Source)
@@ -272,6 +275,26 @@ class SourceDependencyRepository:
                 ArticleProvenance.created_at >= created_from
             )
 
+        # Relevance only, not a provenance verdict. Scope to recent active
+        # memberships in quantitatively promising stories, using the existing
+        # coverage summary as a cheap prefilter. Do not review or mutate here.
+        if editorial_only:
+            conditions.append(exists(
+                select(StoryArticle.id)
+                .join(Story, Story.id == StoryArticle.story_id)
+                .join(StoryCoverageSummary, StoryCoverageSummary.story_id == Story.id)
+                .where(
+                    StoryArticle.article_id == Article.id,
+                    StoryArticle.deleted_at.is_(None),
+                    StoryArticle.article_time >= datetime.now(UTC) - timedelta(days=7),
+                    Story.deleted_at.is_(None),
+                    StoryCoverageSummary.deleted_at.is_(None),
+                    StoryCoverageSummary.independent_content_source_count >= 5,
+                    StoryCoverageSummary.article_count >= 8,
+                )
+                .correlate(Article)
+            ))
+
         count_statement = (
             select(func.count(ArticleProvenance.id))
             .select_from(ArticleProvenance)
@@ -301,10 +324,11 @@ class SourceDependencyRepository:
                 upstream_source.id == ArticleProvenance.upstream_source_id,
             )
             .where(*conditions)
-            .order_by(
-                ArticleProvenance.created_at,
-                ArticleProvenance.id,
-            )
+            .order_by(*(
+                (Article.published_at.desc().nullslast(),
+                 ArticleProvenance.confidence.desc(), ArticleProvenance.id)
+                if editorial_only else (ArticleProvenance.created_at, ArticleProvenance.id)
+            ))
             .offset(offset)
             .limit(limit)
         )
