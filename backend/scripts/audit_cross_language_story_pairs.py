@@ -7,14 +7,21 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from uuid import UUID
+from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.core.settings import settings
 from app.db.session import SessionLocal
 from app.semantic.provider import cosine_similarity
+from app.models.article import Article
+from app.models.source import Source
+from app.repositories.source_dependency import SourceDependencyRepository
+from app.services.source_independence import SourceIndependenceResolver
+from app.services.editorial_provenance import unresolved_source_dependencies
 
 
 @dataclass(frozen=True)
@@ -31,16 +38,23 @@ class Sample:
     claim: str
     model: str
     vector: tuple[float, ...]
+    family_key: str | None = None
+    dependency_warnings: tuple[str, ...] = ()
 
 
 def ranked_matches(
     left: list[Sample], right: list[Sample], *, window_hours: int = 48,
+    distinct_families_only: bool = False,
 ) -> list[tuple[float, Sample, Sample]]:
     """Disjoint source/article/group matches; repeated wire copies are not proof."""
     scores = []
     for a in left:
         for b in right:
             if a.language == b.language or a.model != b.model:
+                continue
+            if distinct_families_only and (not a.family_key or not b.family_key
+                    or a.family_key == b.family_key
+                    or a.dependency_warnings or b.dependency_warnings):
                 continue
             if len(a.vector) != len(b.vector) or not a.vector:
                 continue
@@ -53,11 +67,16 @@ def ranked_matches(
     selected = []
     used_left: set[tuple[str, str]] = set()
     used_right: set[tuple[str, str]] = set()
+    used_families: set[str] = set()
     for score, a, b in scores:
         keys_a = {("article", a.article_id), ("source", a.source_id), ("group", a.group_id)}
         keys_b = {("article", b.article_id), ("source", b.source_id), ("group", b.group_id)}
         if keys_a & used_left or keys_b & used_right:
             continue
+        families = {a.family_key, b.family_key} - {None}
+        if distinct_families_only and families & used_families:
+            continue
+        used_families.update(families)
         selected.append((score, a, b))
         used_left.update(keys_a)
         used_right.update(keys_b)
@@ -150,7 +169,7 @@ def load_samples(*, days: int, stories_per_language: int, claims_per_language: i
             "stories_per_language": stories_per_language,
             "claims_per_language": claims_per_language,
         }).mappings()
-        return [Sample(
+        samples = [Sample(
             story_id=str(r["story_id"]), story_language=r["story_language"],
             article_id=str(r["article_id"]), source_id=str(r["source_id"]),
             language=r["language"], article_time=r["article_time"],
@@ -158,6 +177,37 @@ def load_samples(*, days: int, stories_per_language: int, claims_per_language: i
             group_id=str(r["group_id"]), claim=r["claim"], model=r["model"],
             vector=tuple(r["vector"]),
         ) for r in rows]
+        return annotate_families(db, samples)
+
+
+def annotate_families(db, samples: list[Sample]) -> list[Sample]:
+    if not samples:
+        return []
+    repository = SourceDependencyRepository()
+    article_ids = {UUID(sample.article_id) for sample in samples}
+    source_ids = {UUID(sample.source_id) for sample in samples}
+    provenance = repository.load_verified_article_provenance(db, article_ids=list(article_ids))
+    source_ids.update(item.upstream_source_id for item in provenance)
+    relations = repository.load_independence_relations(db, seed_source_ids=source_ids)
+    resolver = SourceIndependenceResolver(relations=tuple(relations), provenance=tuple(provenance))
+    keys = resolver.article_component_keys(articles=tuple({
+        (UUID(s.article_id), UUID(s.source_id), s.article_time) for s in samples
+    }))
+    articles = {a.id: a for a in db.scalars(select(Article).where(Article.id.in_(article_ids)))}
+    sources = {r.id: r for r in db.scalars(select(Source).where(Source.id.in_(source_ids)))}
+    # The warning helper uses bounded per-story narrative comparisons and the
+    # same explicit credit/pending provenance rules as editorial selection.
+    warnings = {}
+    groups = {}
+    for sample in samples:
+        aid, sid = UUID(sample.article_id), UUID(sample.source_id)
+        if aid in articles and sid in sources:
+            groups.setdefault(sample.story_id, {})[aid] = SimpleNamespace(article=articles[aid], source=sources[sid])
+    for rows in groups.values():
+        warnings.update(unresolved_source_dependencies(db, rows.values(), keys))
+    return [replace(s, family_key=keys.get(UUID(s.article_id)),
+                    dependency_warnings=tuple(warnings.get(UUID(s.article_id), [])))
+            for s in samples]
 
 
 def audit(samples: list[Sample], *, minimum_score: float, limit: int) -> dict:
@@ -172,12 +222,15 @@ def audit(samples: list[Sample], *, minimum_score: float, limit: int) -> dict:
         return [{
             "similarity": round(score, 4),
             "left": {"story_id": a.story_id, "article_id": a.article_id,
-                     "source_id": a.source_id, "title": a.title, "claim": a.claim},
+                     "source_id": a.source_id, "title": a.title, "claim": a.claim,
+                     "family_key": a.family_key, "dependency_warnings": list(a.dependency_warnings)},
             "right": {"story_id": b.story_id, "article_id": b.article_id,
-                      "source_id": b.source_id, "title": b.title, "claim": b.claim},
+                      "source_id": b.source_id, "title": b.title, "claim": b.claim,
+                      "family_key": b.family_key, "dependency_warnings": list(b.dependency_warnings)},
         } for score, a, b in matches]
 
     candidate_pairs = []
+    family_candidates = []
     for left in german:
         for right in english:
             matches = ranked_matches(left, right)
@@ -188,7 +241,12 @@ def audit(samples: list[Sample], *, minimum_score: float, limit: int) -> dict:
             rank = (sum(score >= minimum_score for score, _, _ in matches),
                     matches[0][0])
             candidate_pairs.append((rank, matches))
+            independent = ranked_matches(left, right, distinct_families_only=True)
+            if independent and independent[0][0] >= minimum_score:
+                rank = (sum(score >= minimum_score for score, _, _ in independent), independent[0][0])
+                family_candidates.append((rank, independent))
     candidate_pairs.sort(key=lambda item: item[0], reverse=True)
+    family_candidates.sort(key=lambda item: item[0], reverse=True)
     controls = []
     for items in multilingual:
         matches = ranked_matches(
@@ -202,6 +260,8 @@ def audit(samples: list[Sample], *, minimum_score: float, limit: int) -> dict:
         "sampled_stories": {"de": len(german), "en": len(english), "mul": len(multilingual)},
         "sampled_claims": len(samples),
         "cross_language_pairs_above_threshold": len(candidate_pairs),
+        "known_distinct_family_pairs_above_threshold": len(family_candidates),
+        "known_distinct_family_review_candidates": [serialize(matches) for _, matches in family_candidates[:limit]],
         "existing_multilingual_cluster_controls_not_ground_truth": controls,
         "review_candidates": [serialize(matches) for _, matches in candidate_pairs[:limit]],
     }
