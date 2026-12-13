@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 umask 077
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-config=/home/sven/.config/fsc-editorial
+config="${FSC_EDITORIAL_CONFIG_DIR:-/home/sven/.config/fsc-editorial}"
 [[ -f "$config/cutover-enabled" ]] || exit 0
 cd "$repo"
 compose=(docker compose --env-file .env -f infrastructure/docker/docker-compose.yml)
