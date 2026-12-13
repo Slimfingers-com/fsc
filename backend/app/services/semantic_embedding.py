@@ -435,6 +435,18 @@ class SemanticEmbeddingRunner:
                     ArticleProcessingState.claim_expires_at <= now),
             ]
 
+            # Claim-only mode must wait for claim extraction. Otherwise
+            # recently ingested articles consume the live quota before any
+            # useful provider input exists, and their newly extracted claims
+            # are then stranded in the expensive stale/backfill pool.
+            if not self.service.include_article_embeddings:
+                conditions.append(
+                    exists(select(ArticleClaim.id).where(
+                        ArticleClaim.article_id == Article.id,
+                        ArticleClaim.deleted_at.is_(None),
+                    ))
+                )
+
             if processed:
                 conditions.extend(
                     [
