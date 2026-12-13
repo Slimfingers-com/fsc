@@ -37,5 +37,15 @@ def test_editorial_preview_is_private_and_checks_freshness(client, db, monkeypat
     changed = deepcopy(source)
     changed.generations["coverage"] = "changed"
     monkeypatch.setattr("app.api.editorial_admin.load_editorial_input", lambda *a, **k: changed)
-    assert client.get(detail_path, headers=headers).json()["current"] is False
+    changed.reports[0].dependency_warnings = ["unresolved_agency:associated-press"]
+    updated = client.get(detail_path, headers=headers).json()
+    assert updated["current"] is False
+    assert updated["review"]["passed"] is True
+    assert "unresolved_source_dependency" in updated["current_decision"]["reasons"]
+    assert not updated["current_decision"]["eligible"]
+    assert updated["current_warned_reports"][0]["article_id"] == changed.reports[0].article_id
+    assert not updated["source"]["reports"][0]["dependency_warnings"]
+    monkeypatch.setattr("app.api.editorial_admin.load_editorial_input", lambda *a, **k: None)
+    unavailable = client.get(detail_path, headers=headers).json()
+    assert unavailable["current"] is False and unavailable["current_decision"] is None
     assert client.get(base + "?limit=1000", headers=headers).status_code == 422
