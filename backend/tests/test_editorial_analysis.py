@@ -201,3 +201,39 @@ def test_unknown_model_alias_fails_closed(monkeypatch):
     monkeypatch.setattr("app.services.editorial_shadow.httpx.post", lambda *a, **k: Response())
     with pytest.raises(ValueError, match="unknown provider citation alias"):
         generate_shadow(source, api_key="test-key", model="test-model")
+
+
+def test_prompt_prefers_explicit_positions_within_reports_without_losing_families():
+    from app.services.editorial_retrieval import candidate_signal_score
+
+    source, _ = fixture()
+    for claim in source.claims:
+        claim.text = "A routine report."
+    original_ids = {c.claim_id for c in source.claims}
+    position = deepcopy(source.claims[0])
+    position.claim_id = "zz-position"
+    position.group_id = "position"
+    position.text = "The union opposes the proposal and argues it would increase costs."
+    position.attributed_holders = ["The union"]
+    source.claims.append(position)
+    selected = select_prompt_input(source, max_characters=6000)
+    article_claims = [c.claim_id for c in selected.claims if c.article_id == position.article_id]
+    assert article_claims[0] == position.claim_id
+    assert {r.independence_key for r in selected.reports} == {r.independence_key for r in source.reports}
+    assert original_ids.issubset({c.claim_id for c in selected.claims})
+    assert candidate_signal_score(source) == (1, 1, 1)
+    reverse = source.model_copy(update={"reports": list(reversed(source.reports)),
+                                       "claims": list(reversed(source.claims))})
+    assert select_prompt_input(reverse, max_characters=6000) == selected
+
+
+def test_retrieval_signal_counts_independent_editorial_families_not_wire_copies():
+    from app.services.editorial_retrieval import candidate_signal_score
+    source, _ = fixture()
+    source.claims[0].text = "Die Gewerkschaft kritisiert den Vorschlag."
+    source.claims[5].text = "The union criticizes the proposal."
+    source.claims[0].attributed_holders = ["Union"]
+    source.claims[5].attributed_holders = ["Union"]
+    source.claims[1].text = "Die Regierung unterstützt das Vorhaben."
+    source.reports[1].confirmation_role = "primary"
+    assert candidate_signal_score(source) == (1, 1, 2)

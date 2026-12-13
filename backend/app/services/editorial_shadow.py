@@ -10,6 +10,7 @@ from app.services.editorial_analysis import (
     EditorialDraft, EditorialInput, MIN_INDEPENDENT_MEDIA, MIN_ORIGINAL_REPORTS,
     cited_media_counts,
 )
+from app.services.editorial_retrieval import claim_order_key
 
 
 SYSTEM_PROMPT = """Du bist ein neutraler Nachrichtenanalyst für FSC.
@@ -50,7 +51,16 @@ def select_prompt_input(source: EditorialInput, *, max_characters: int = 24000) 
     for claim in source.claims:
         if claim.article_id in reports:
             by_article[claim.article_id].append(claim)
-    for article_id in sorted(by_article):
+    # UUID order is deterministic but is not evidence relevance. Prioritize
+    # position-bearing and attributed claims within each original report.
+    # Retain the source-family and article round robin; these signals are
+    # retrieval hints, not a debate classification or publication gate.
+    for article_id in by_article:
+        by_article[article_id] = deque(sorted(by_article[article_id], key=claim_order_key))
+    for article_id in sorted(by_article, key=lambda aid: (
+        reports[aid].confirmation_role != "editorial",
+        claim_order_key(by_article[aid][0]), aid,
+    )):
         report = reports[article_id]
         queues[report.independence_key].append(article_id)
     families = deque(sorted(queues, key=lambda key: (

@@ -95,10 +95,16 @@ JOIN LATERAL (
         SELECT candidates.*,
                row_number() OVER (
                    PARTITION BY language
-                   ORDER BY confidence DESC, article_time DESC, claim_id
+                   ORDER BY source_rank, confidence DESC, article_time DESC, claim_id
                ) AS language_rank
         FROM (
-            SELECT DISTINCT ON (a.language_code, f.source_id)
+            SELECT distinct_groups.*,
+                   row_number() OVER (
+                       PARTITION BY language, source_id
+                       ORDER BY confidence DESC, article_time DESC, claim_id
+                   ) AS source_rank
+            FROM (
+            SELECT DISTINCT ON (a.language_code, f.source_id, g.id)
                 a.id AS article_id, f.source_id, a.language_code AS language,
                 sa.article_time, a.title, ac.id AS claim_id, g.id AS group_id,
                 ac.claim_text AS claim, ac.semantic_model AS model,
@@ -121,9 +127,11 @@ JOIN LATERAL (
               AND ac.semantic_embedding IS NOT NULL
               AND ac.semantic_input_hash = ac.claim_hash
               AND sa.article_time >= :cutoff
-            ORDER BY a.language_code, f.source_id, ac.confidence DESC,
+            ORDER BY a.language_code, f.source_id, g.id, ac.confidence DESC,
                      sa.article_time DESC, ac.id
+            ) distinct_groups
         ) candidates
+        WHERE source_rank <= 3
     ) language_ranked
     WHERE language_rank <= :claims_per_language
 ) q ON TRUE
@@ -201,9 +209,9 @@ def audit(samples: list[Sample], *, minimum_score: float, limit: int) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--days", type=int, default=3)
+    parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--stories-per-language", type=int, default=15)
-    parser.add_argument("--claims-per-language", type=int, default=8)
+    parser.add_argument("--claims-per-language", type=int, default=12)
     parser.add_argument("--minimum-score", type=float, default=0.60)
     parser.add_argument("--limit", type=int, default=20)
     args = parser.parse_args()
