@@ -1,7 +1,7 @@
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Callable
 from uuid import UUID, uuid4
@@ -16,6 +16,7 @@ from app.clustering.features import (
 )
 from app.clustering.provider import (
     StoryCandidate,
+    ClaimSignal,
     StoryClusterer,
     StoryClusteringInput,
     StoryClusteringResult,
@@ -35,6 +36,7 @@ from app.repositories.article_processing import (
 )
 from app.repositories.story import StoryRepository
 from app.services.story_feature_priority import recent_feature_article_ids
+from app.services.story_claim_signals import load_claim_signals
 
 
 logger = logging.getLogger(__name__)
@@ -128,6 +130,7 @@ class StoryClusteringService:
         *,
         entity_ids: tuple[UUID, ...],
         topic_ids: tuple[UUID, ...],
+        claim_signals: tuple[ClaimSignal, ...] = (),
     ) -> str:
         feature_title = (
             article.normalized_title
@@ -167,6 +170,11 @@ class StoryClusteringService:
             ],
         }
 
+        if entity_ids and len(claim_signals) >= 2 and article.language_code in ("de", "en"):
+            payload["cross_language_claim_signals_v1"] = [
+                [c.claim_hash, c.model, hashlib.sha256(json.dumps(c.vector).encode()).hexdigest()]
+                for c in sorted(claim_signals, key=lambda c: (c.model, c.claim_hash))
+            ]
         return hashlib.sha256(
             json.dumps(
                 payload,
@@ -184,6 +192,7 @@ class StoryClusteringService:
         topic_ids: tuple[UUID, ...],
         window_hours: float,
         candidate_limit: int,
+        claim_signals: tuple[ClaimSignal, ...] = (),
     ) -> ArticleProcessingCandidate:
         return ArticleProcessingCandidate(
             article_id=article.id,
@@ -191,6 +200,7 @@ class StoryClusteringService:
                 article,
                 entity_ids=entity_ids,
                 topic_ids=topic_ids,
+                claim_signals=claim_signals,
             ),
             provider=self.clusterer.provider,
             provider_version=self.clusterer.version,
@@ -256,10 +266,12 @@ class StoryClusteringService:
             article.id
         ]
 
+        signals = load_claim_signals(db, [article.id]).get(article.id, ()) if entity_ids and article.language_code in ("de", "en") else ()
         input_hash = self.clustering_hash(
             article,
             entity_ids=entity_ids,
             topic_ids=topic_ids,
+            claim_signals=signals,
         )
 
         feature_title = (
@@ -285,6 +297,7 @@ class StoryClusteringService:
                 else None
             ),
             semantic_model=article.semantic_model,
+            claim_signals=signals,
         )
 
         candidates = self.repository.list_candidates(
@@ -294,6 +307,13 @@ class StoryClusteringService:
             limit=candidate_limit,
         )
 
+        if len(signals) >= 2:
+            cross_ids = [c.article_id for c in candidates
+                         if c.language_code in ("de", "en") and c.language_code != article.language_code
+                         and set(entity_ids) & set(c.entity_ids)][:40]
+            cross = load_claim_signals(db, cross_ids)
+            candidates = tuple(replace(c, claim_signals=cross.get(c.article_id, ()))
+                               for c in candidates)
         return PreparedStoryClustering(
             article_title=article.title,
             input_hash=input_hash,
@@ -832,6 +852,7 @@ class StoryClusteringRunner:
                 article_ids,
             )
 
+            signals = load_claim_signals(db, [a.id for a in articles if entity_ids_by_article[a.id] and a.language_code in ('de', 'en')])
             candidates = [
                 self.service.candidate(
                     article,
@@ -847,6 +868,7 @@ class StoryClusteringRunner:
                     ),
                     window_hours=self.window_hours,
                     candidate_limit=self.candidate_limit,
+                    claim_signals=signals.get(article.id, ()),
                 )
                 for article in articles
             ]
@@ -914,10 +936,12 @@ class StoryClusteringRunner:
                     select(Article).where(Article.id.in_(article_ids))
                 )}
                 entities, topics = self.service.repository.load_feature_ids(db, article_ids)
+                signals = load_claim_signals(db, [aid for aid in article_ids if entities[aid]])
                 candidates = [
                     self.service.candidate(
                         articles[aid], entity_ids=entities[aid], topic_ids=topics[aid],
                         window_hours=self.window_hours, candidate_limit=self.candidate_limit,
+                        claim_signals=signals.get(aid, ()),
                     )
                     for aid in article_ids if aid in articles
                 ]

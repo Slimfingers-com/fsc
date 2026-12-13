@@ -33,12 +33,19 @@ def recent_feature_article_ids(
           AND st.processed_input_hash IS NOT NULL
           AND (st.retry_after IS NULL OR st.retry_after<=:now)
           AND (st.claim_expires_at IS NULL OR st.claim_expires_at<=:now)
-          AND EXISTS (
+          AND (EXISTS (
               SELECT 1 FROM article_entities ae
               JOIN entities e ON e.id=ae.entity_id AND e.deleted_at IS NULL
               WHERE ae.article_id=a.id AND ae.deleted_at IS NULL
                 AND NOT (ae.entity_id=ANY(sa.entity_ids))
-          )
+          ) OR (cardinality(sa.entity_ids)>0 AND EXISTS (
+              SELECT 1 FROM article_claims ac WHERE ac.article_id=a.id
+                AND ac.deleted_at IS NULL AND ac.semantic_embedding IS NOT NULL
+                AND ac.semantic_input_hash=ac.claim_hash
+                AND ac.semantic_embedded_at>st.last_processed_at
+          ) AND (SELECT count(*) FROM article_claims ac WHERE ac.article_id=a.id
+                AND ac.deleted_at IS NULL AND ac.semantic_embedding IS NOT NULL
+                AND ac.semantic_input_hash=ac.claim_hash AND ac.confidence>=0.7)>=2))
     """
     params = {"cutoff": now - timedelta(days=7), "now": now, "limit": limit}
     if excluded_article_ids:
