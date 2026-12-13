@@ -906,9 +906,13 @@ class StoryClusteringRunner:
                     db, now=now, limit=min(40, max(8, limit * 4)),
                     excluded_article_ids=excluded_article_ids,
                 )
+                if not article_ids:
+                    db.execute(text("SELECT set_config('statement_timeout', :value, true)"),
+                               {"value": previous_timeout})
+                    return []
                 articles = {a.id: a for a in db.scalars(
                     select(Article).where(Article.id.in_(article_ids))
-                )} if article_ids else {}
+                )}
                 entities, topics = self.service.repository.load_feature_ids(db, article_ids)
                 candidates = [
                     self.service.candidate(
