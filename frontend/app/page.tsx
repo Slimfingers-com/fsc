@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { editorialPublicEnabled } from "@/lib/editorial-public-mode";
+import { EditorialHub } from "@/components/editorial-hub";
 import Link from "next/link";
 import { Pagination } from "@/components/pagination";
 import { loadHomeNews } from "@/lib/home-news";
@@ -25,6 +27,7 @@ type Props = {
 };
 
 export default async function HomePage({ searchParams }: Props) {
+  if (editorialPublicEnabled()) return <EditorialHub home />;
   const raw = await searchParams;
   const q = cleanSearchParam(raw.q);
   const sort = allowedSearchParam(

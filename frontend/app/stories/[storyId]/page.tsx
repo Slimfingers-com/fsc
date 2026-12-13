@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { editorialPublicEnabled } from "@/lib/editorial-public-mode";
+
 import { ApiError, getStory } from "@/lib/api";
 import { formatDate, safeExternalUrl } from "@/lib/format";
 import { germanStoryArticles } from "@/lib/public-content";
@@ -23,6 +25,7 @@ async function load(storyId: string) {
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  if (editorialPublicEnabled()) return { title: "Debattenanalysen" };
   const story = await load((await params).storyId);
   const germanArticles = germanStoryArticles(story);
   const title = germanArticles.find((article) => article.title?.trim())?.title ?? "Ereignis";
@@ -33,6 +36,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function StoryPage({ params }: Props) {
+  if (editorialPublicEnabled()) redirect("/analysen");
   const { storyId } = await params;
   const story = await load(storyId);
   const articles = germanStoryArticles(story).sort(

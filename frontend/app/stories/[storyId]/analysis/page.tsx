@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { editorialPublicEnabled } from "@/lib/editorial-public-mode";
+
 import { ApiError, getStory, getStoryAnalysis } from "@/lib/api";
 import { formatDate, label, safeExternalUrl } from "@/lib/format";
 import {
@@ -65,6 +67,7 @@ function StatementCard({ group, index }: { group: GermanClaimGroup; index: numbe
 }
 
 export default async function AnalysisPage({ params }: Props) {
+  if (editorialPublicEnabled()) redirect("/analysen");
   const { storyId } = await params;
   let story;
   try {
