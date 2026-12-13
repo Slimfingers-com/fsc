@@ -16,7 +16,8 @@ def load_claim_signals(db, article_ids):
                 SELECT claim_hash, semantic_model, semantic_embedding
                 FROM article_claims
                 WHERE article_id=a.article_id AND deleted_at IS NULL
-                    AND semantic_embedding IS NOT NULL AND semantic_model IS NOT NULL
+                    AND semantic_embedding IS NOT NULL AND cardinality(semantic_embedding)>0
+                    AND semantic_model IS NOT NULL
                     AND semantic_input_hash=claim_hash AND confidence>=0.7
                 ORDER BY confidence DESC, sentence_index, id LIMIT 4
             ) q ON TRUE
